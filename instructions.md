@@ -74,7 +74,7 @@ Two settings under **Node Settings** are worth reading before you change them:
 
 ## Maintenance actions
 
-- **Reindex Chainstate** — rebuild only the UTXO set from the blocks you already have. Use it if the chainstate is corrupted but the blocks are intact; it restarts the node and takes hours. You can stop BCHD in between; it continues where it was. It needs every block, so it does not work on a node that is or was pruned, or that used Fast Sync. Leave Prune Depth and Fast Sync off until it is done.
+- **Reindex Chainstate** — rebuild only the UTXO set from the blocks you already have. Use it if the chainstate is corrupted but the blocks are intact; it restarts the node and takes hours. You can stop BCHD in between; it continues from its last saved progress. An unsaved rebuild starts again after a crash without rerunning the action. It needs every block, so it does not work on a node that is or was pruned, or that used Fast Sync. Leave Prune Depth and Fast Sync off until it is done. BCHD 0.22.3 changed Regtest rules; upstream recommends starting Regtest from an empty data directory after upgrading.
 - **Delete Peer List** — forget cached peers and rediscover from DNS seeds. The service must be stopped.
 - **Delete Test Network Data** — wipe data for test networks you no longer need. Switch away from a test network before deleting it, and stop BCHD before running this action.
 - **Delete Mainnet Data** — stop BCHD, then delete the mainnet blockchain and start over. Configuration and credentials are kept. This is the way to recover the transaction index after using Fast Sync.

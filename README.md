@@ -35,7 +35,7 @@
 
 ## Image and Container Runtime
 
-One image, built here from the upstream release tag's source archive, which must match the SHA-256 pinned in the `Dockerfile`. Because BCHD is pure Go, the build cross-compiles natively for every target rather than emulating one — which is why this package can offer riscv64 where most cannot.
+One image, built from the BCHD release pinned in `upstream-project` with the patches in `patches/`. Because BCHD is pure Go, the build cross-compiles natively for every target rather than emulating one — which is why this package can offer riscv64 where most cannot.
 
 | Property      | Value                                                           |
 | ------------- | --------------------------------------------------------------- |
@@ -50,7 +50,7 @@ One image, built here from the upstream release tag's source archive, which must
 
 The image also ships `bchctl`, which the package uses for its health checks. TLS certificates are minted from the StartOS CA on every start.
 
-**BCHD gets its settings twice: from `bchd.conf` and as flags, and a flag wins.** `main.ts` reads the file and passes most of what it finds as command-line flags. BCHD also reads the file itself (`--configfile`), and that is the only way `dbflushinterval`, `excessiveblocksize` and lines a user added by hand, such as `gcpercent=10`, reach it.
+**BCHD gets its settings from a runtime copy of `bchd.conf` and from flags; the flags win.** The copy omits legacy `externalip[]` and persistent `reindexchainstate` lines. It also omits Fast Sync on test networks and index flags when mainnet Fast Sync forbids indexing. Other lines, such as `dbflushinterval`, `excessiveblocksize`, and hand-edited `gcpercent=10`, reach BCHD unchanged.
 
 ## Volume and Data Layout
 
@@ -87,13 +87,11 @@ Three models: `bchd.conf` holds what upstream considers configuration, `store.js
 
 INI values come back as **strings**, which the model normalizes: `"0"`/`"1"`/`"true"` all coerce to a numeric `0`/`1`. Without that, a flag set to `0` would fail a numeric comparison and silently fall through to its default — meaning a setting could not be turned off at all.
 
-**`store.json`** carries what has no place in BCHD's own config: the selected network, the RPC username and password, the Tor preferences, the prune depth, the advertised external addresses, and several one-shot flags (`reindexChainstate`, `fastSyncUsed`, the per-index catch-up markers). `main` clears the reindex flag once BCHD can finish the rebuild without it, see [Maintenance](#maintenance--four-actions).
+**`store.json`** carries what has no place in BCHD's own config: the selected network, the RPC username and password, the Tor preferences, the prune depth, the advertised external addresses, the last `reindexRequest` ID for the selected network, Fast Sync history, and per-index catch-up markers.
 
 **`rpc/rpc.json`** on the `public` volume is a copy of four `store.json` fields — `network`, `fullySynced`, `rpcUser`, `rpcPassword` — kept current by an init handler that watches `store.json`. Dependents (Fulcrum BCH, BCH Explorer, the mining pools) mount `public`'s `rpc/` read-only to learn the chain and the login, so they never see `main`.
 
 `rpc.cert`, `rpc.key` and `root-ca.pem` are generated, not modelled. The StartOS CA issues the certificate on each start for `startos.internal`, the container IP, `127.0.0.1`, the bridge IP and published binding addresses except public IPv4 and link-local addresses. `bchctl` verifies against `root-ca.pem`, a copy of the StartOS root CA.
-
-**Legacy `externalip[]=` lines are stripped from `bchd.conf` at every start.** BCHD rejects them at config-parse time; external addresses are passed as flags from `store.json` instead. This is repair of an older layout, not a live feature.
 
 ## Dependencies
 
@@ -173,9 +171,9 @@ Three constraints are enforced here rather than left to fail at run time, becaus
 
 - **Address Index requires Transaction Index**, and is the slow one. It can turn a two-day sync into weeks. Most consumers, including Fulcrum and typical explorers, build their own address index and do not need it.
 - **Pruning forces both indexes off.**
-- **Fast Sync forces both indexes off, and is permanent.** It skips every block before the latest checkpoint, so those blocks are never downloaded and cannot be indexed afterwards. Once it has been used on a data directory, Transaction Index is locked out for the life of that directory — the action will refuse to enable it and say so. The only way back is Delete Mainnet Data and a full re-sync.
+- **On Mainnet, Fast Sync forces both indexes off, and is permanent.** It skips every block before the latest checkpoint, so those blocks are never downloaded and cannot be indexed afterwards. Once it has been used on a data directory, Transaction Index is locked out for the life of that directory — the action will refuse to enable it and say so. The only way back is Delete Mainnet Data and a full re-sync.
 
-Fast Sync has two more limits. **It works on mainnet only**: BCHD refuses to start with it on a network whose last checkpoint has no UTXO set, so on the other networks the package ignores the setting and hands BCHD a copy of `bchd.conf` without it. **It must stay on until the node is synced**: with the UTXO set only partly downloaded, BCHD exits with "a fast sync has not finished downloading the UTXO set" until the setting is on again. The package turns it off by itself when the sync is done.
+Fast Sync has two more limits. **It works on mainnet only**: BCHD refuses to start with it on a network whose last checkpoint has no UTXO set, so on the other networks the package ignores the setting and hands BCHD a copy of `bchd.conf` without it. Saving settings there leaves the Mainnet Fast Sync preference intact. **It must stay on until the node is synced**: with the UTXO set only partly downloaded, BCHD exits with "a fast sync has not finished downloading the UTXO set" until the setting is on again. The package turns it off by itself when the sync is done.
 
 ### RPC & Peers Settings — Configuration
 
@@ -193,7 +191,7 @@ Peer limits, Onion-Only Mode, Tor routing, Tor stream isolation, and whether to 
 Excessive block size and minimum relay fee. Writes `bchd.conf` only; a running BCHD restarts when a value changes.
 
 - **Excessive Block Size** does not decide which blocks are valid, except on regtest. BCHD announces it to its peers (`EB` in the user agent) and sizes its P2P and RPC message limits for it. It takes 32000000, BCHD's own default on mainnet, up to 4294967295. On testnet4 and chipnet BCHD's default is 2000000, but the package always writes the value of the form.
-- **Minimum Relay Fee** must be at least 0.00000001 and at most 21000000 BCH/kB. BCHD exits on anything else, so a saved value outside these limits, such as the 0 that older package versions allowed, counts as the default 0.00001. Transactions below the fee are neither relayed nor mined; BCHD has no free transactions.
+- **Minimum Relay Fee** must be at least 0.00000001 and at most 21000000 BCH/kB. The package uses the default 0.00001 for an out-of-range saved value, including a legacy zero that BCHD will not accept. Transactions below the fee are neither relayed nor mined; BCHD has no free transactions.
 
 ### Credentials — two actions
 
@@ -205,14 +203,14 @@ Excessive block size and minimum relay fee. Writes `bchd.conf` only; a running B
 
 | Action                   | Availability   | What it does                                              |
 | ------------------------ | -------------- | --------------------------------------------------------- |
-| Reindex Chainstate       | any            | Rebuilds the UTXO set from existing blocks, then restarts |
+| Reindex Chainstate       | any            | Restarts BCHD to rebuild the UTXO set from existing blocks |
 | Delete Peer List         | `only-stopped` | Removes the cached peer addresses                         |
 | Delete Test Network Data | `only-stopped` | Deletes data for selected test networks                   |
 | Delete Mainnet Data      | `only-stopped` | Deletes the entire mainnet data directory                 |
 
-- **Reindex Chainstate** sets a flag and restarts. It rebuilds only the UTXO set, not the block index, so it is much faster than a full re-download — hours rather than days — and is the right response to a corrupted chainstate with intact blocks. There is no RPC until it is done; BCHD logs `Re-index progress` every five minutes.
-  - **After a stop or a crash the rebuild continues** from the last time BCHD saved it. With `--reindexchainstate` BCHD starts over on every launch, so the package passes it only until the log says `Deletion complete` and clears the flag then. On a small chain BCHD may save nothing until `dbflushinterval` (30 minutes) has passed. A crash before that undoes the rebuild, even a finished one: BCHD then runs with the old UTXO set, and the action has to be run again. A clean stop always saves.
-  - **It needs every block.** The action is disabled while Prune Depth is set, and on mainnet while Fast Sync is on or after it was used. A node that was pruned earlier still refuses ("the UTXO set can't be re-indexed because the database was pruned or fast synced"); the package then cancels the rebuild, raises a StartOS notification, and BCHD starts as before.
+- **Reindex Chainstate** records a new request ID and restarts. It rebuilds only the UTXO set, not the block index, so it is much faster than a full re-download — hours rather than days — and is the right response to a corrupted chainstate with intact blocks. There is no RPC until it is done; BCHD logs `Re-index progress` every five minutes.
+  - **After a stop or crash**, BCHD retries an unsaved request, resumes a saved rebuild from its most recent checkpoint, and does not repeat a saved completion. Each launch passes the same request ID. BCHD stores that ID in the same transaction as the resume marker; neither an old log nor a successful RPC clears the request.
+  - **It needs every block.** The action is disabled while Prune Depth is set, and on Mainnet while Fast Sync is on or after it was used. If the database was pruned earlier, BCHD refuses the request, logs the reason, and starts with the existing chainstate. StartOS reports the refusal as a notification.
   - **Leave Prune Depth and Fast Sync off until it is done.** With one of them on and a rebuild unfinished, BCHD exits with "the UTXO set re-index needs all blocks" until it is off again.
   - A change of network cancels a rebuild that has not started yet.
 - **Delete Peer List** requires the service stopped, and the node rediscovers peers from DNS seeds on the next start. Expect a few minutes with no peers afterwards.

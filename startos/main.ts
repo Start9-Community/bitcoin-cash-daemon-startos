@@ -6,8 +6,7 @@ import {
   bchctlArgs,
   BlockchainInfo,
   blockchainSyncStatus,
-  Network,
-  NETWORKS,
+  fastSyncBlocksFullChain,
   networkFlag,
   grpcHostId,
   networkPorts,
@@ -16,10 +15,11 @@ import {
   rpcPlaintextPort,
   rpcRootCaFile,
   mainMounts,
+  supportsFastSync,
   waitingForSyncTarget,
   withDataLock,
 } from './utils'
-import { bchdConf } from './fileModels/bchd.conf'
+import { bchdConf, defaultMinRelayFee } from './fileModels/bchd.conf'
 import { storeJson } from './fileModels/store.json'
 
 export { mainMounts }
@@ -29,9 +29,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
 
   const conf = await bchdConf.read().const(effects)
   const store = await storeJson.read().once()
-  const network: Network = NETWORKS.includes(store?.network as Network)
-    ? (store!.network as Network)
-    : 'mainnet'
+  const network = store?.network ?? 'mainnet'
   const { rpc: rpcPort, peer: peerPort, grpc: grpcPort } = networkPorts[network]
   const netFlag = networkFlag[network]
   const netLabel = network.charAt(0).toUpperCase() + network.slice(1)
@@ -47,22 +45,25 @@ export const main = sdk.setupMain(async ({ effects }) => {
     )
   const externalip = (store?.externalip ?? []).filter(Boolean)
 
-  // With `--reindexchainstate` BCHD starts the rebuild over on every launch.
-  // Without it, it continues an unfinished one. So the switch stays, through
-  // restarts too, until the old UTXO set is deleted, and is then gone for good.
-  let reindexChainstate = store?.reindexChainstate ?? false
-  async function dropReindexSwitch() {
-    await storeJson.merge(effects, { reindexChainstate: false })
-    reindexChainstate = false
-  }
-  async function cancelReindex() {
-    await dropReindexSwitch()
-    await sdk.notification.create(effects, {
-      level: 'warning',
-      title: 'Reindex Chainstate cancelled',
-      message:
-        'BCHD can only rebuild the UTXO set when it has every block, and pruning or Fast Sync has left some out. It keeps running with the UTXO set it has. If that is damaged, delete the data of this network and sync again.',
-    })
+  const reindexRequest = store?.reindexRequest
+  const rejection = `Chainstate reindex request ${reindexRequest} rejected:`
+  let outputTail = ''
+  let notifiedOfRejection = false
+  function forwardReindexOutput(chunk: Buffer | string) {
+    process.stdout.write(chunk)
+    if (notifiedOfRejection) return
+    const output = outputTail + chunk.toString()
+    outputTail = output.slice(1 - rejection.length)
+    if (!output.includes(rejection)) return
+    notifiedOfRejection = true
+    void sdk.notification
+      .create(effects, {
+        level: 'warning',
+        title: 'Reindex Chainstate cancelled',
+        message:
+          'BCHD needs every block to rebuild the UTXO set. Turn off Prune Depth and Fast Sync before reindexing. If either has already removed blocks, delete this network’s data and sync again instead.',
+      })
+      .catch((err) => console.warn('Unable to report the rejected reindex:', err))
   }
 
   // Per-index rebuild visibility (logs only). When an index is toggled on, BCHD
@@ -114,7 +115,9 @@ export const main = sdk.setupMain(async ({ effects }) => {
     return { cancel: false }
   })
 
+  const configFile = '/tmp/bchd.conf'
   const bchdArgs: string[] = [
+    `--configfile=${configFile}`,
     `--datadir=${rootDir}`,
     `--rpcuser=${rpcUser}`,
     `--rpcpass=${rpcPassword}`,
@@ -130,10 +133,18 @@ export const main = sdk.setupMain(async ({ effects }) => {
     bchdArgs.push(`--externalip=${ip}`)
   }
 
+  const fastSyncSet = conf?.fastsync === 1
+  const fastSyncOn = supportsFastSync(network) && fastSyncSet
+  const indexBlocked = fastSyncBlocksFullChain(
+    network,
+    fastSyncSet,
+    store?.fastSyncUsed ?? false,
+  )
+
   // txindex / addrindex (independent toggles, both incompatible with fastsync).
   // addrindex requires txindex; it's the slow index (issue #219) so it's only
   // passed when explicitly enabled alongside txindex.
-  const txindexOn = conf?.txindex === 1
+  const txindexOn = !indexBlocked && conf?.txindex === 1
   const addrindexOn = conf?.addrindex === 1
   if (txindexOn) {
     bchdArgs.push('--txindex')
@@ -143,8 +154,6 @@ export const main = sdk.setupMain(async ({ effects }) => {
   }
 
   // fastsync: skip block validation before latest checkpoint (incompatible with txindex/addrindex)
-  const fastSyncSet = conf?.fastsync === 1
-  const fastSyncOn = fastSyncSet && network === 'mainnet'
   if (fastSyncOn) {
     bchdArgs.push('--fastsync')
   }
@@ -175,9 +184,8 @@ export const main = sdk.setupMain(async ({ effects }) => {
     bchdArgs.push(`--prunedepth=${pruneDepth}`)
   }
 
-  // BCHD refuses to start with either of them and the switch together.
-  if (reindexChainstate && (pruneDepth > 0 || fastSyncOn)) {
-    await cancelReindex()
+  if (reindexRequest) {
+    bchdArgs.push(`--reindexchainstaterequest=${reindexRequest}`)
   }
 
   bchdArgs.push(`--dbcachesize=${conf?.dbcachesize ?? 450}`)
@@ -195,7 +203,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
   }
   // Older versions could save a fee of 0, which BCHD refuses. The argument wins
   // over bchd.conf, and the model reads such a value as the default.
-  bchdArgs.push(`--minrelaytxfee=${conf?.minrelaytxfee ?? 0.00001}`)
+  bchdArgs.push(`--minrelaytxfee=${conf?.minrelaytxfee ?? defaultMinRelayFee}`)
 
   // Mint RPC/gRPC TLS cert + key from the StartOS CA on every start so the
   // certificate covers startos.internal, the bridge/container IPs, and every
@@ -258,20 +266,6 @@ export const main = sdk.setupMain(async ({ effects }) => {
     'node-sub',
   )
 
-  // BCHD has Fast Sync for mainnet only and refuses to start with it elsewhere.
-  // It reads the setting from bchd.conf too, and no argument turns it off, so on
-  // the other networks it gets a copy of the file without that line.
-  let configFile = `${rootDir}/bchd.conf`
-  if (fastSyncSet && !fastSyncOn) {
-    configFile = '/tmp/bchd.conf'
-    await bchdSub.execFail([
-      'sh',
-      '-c',
-      `sed '/^[[:space:]]*fastsync[[:space:]]*=/Id' ${rootDir}/bchd.conf > ${configFile}`,
-    ])
-  }
-  bchdArgs.push(`--configfile=${configFile}`)
-
   // stunnel SubContainer: accepts plaintext HTTP on 8334, forwards to
   // BCHD's native TLS RPC on 127.0.0.1:8332. Required for ckpool-lineage
   // miners (asicseer-pool, ckpool) which have no TLS/SSL library at all.
@@ -311,28 +305,6 @@ export const main = sdk.setupMain(async ({ effects }) => {
     return probe.exitCode === 0
   }
 
-  // The last line of BCHD's log that matches, or '' without one. An index or
-  // UTXO set rebuild runs before the RPC server starts, so until then the log is
-  // the only place to follow it.
-  async function lastLogLine(pattern: string) {
-    const res = await bchdSub.exec([
-      'sh',
-      '-c',
-      `f=$(ls -t /root/.bchd/logs/*/bchd.log "$HOME"/.bchd/logs/*/bchd.log 2>/dev/null | head -1); [ -n "$f" ] && grep -aE "$1" "$f" | tail -1 || true`,
-      'sh',
-      pattern,
-    ])
-    return res.stdout.toString()
-  }
-
-  async function followReindex() {
-    const line = await lastLogLine(
-      "Deletion complete|the UTXO set can't be re-indexed",
-    )
-    if (line.includes('Deletion complete')) await dropReindexSwitch()
-    else if (line) await cancelReindex()
-  }
-
   // Per-index rebuild progress (logs only). When an index is toggled on it
   // rebuilds from genesis; BCHD logs a single AGGREGATE "INDX: Indexed N blocks
   // ... height H/Y (PP%)" line. We re-emit it labeled per-index, gated by the
@@ -347,8 +319,13 @@ export const main = sdk.setupMain(async ({ effects }) => {
       const txPending = s?.txindexCatchupPending === true
       const adPending = s?.addrindexCatchupPending === true
       if (!txPending && !adPending) return // nothing rebuilding → silent
-      const line = await lastLogLine('Indexed')
-      const m = line.match(/height \d+\/\d+ \([\d.]+%\)/)
+      const res = await bchdSub.exec([
+        'sh',
+        '-c',
+        `f=$(ls -t /root/.bchd/logs/*/bchd.log "$HOME"/.bchd/logs/*/bchd.log 2>/dev/null | head -1); [ -n "$f" ] && grep -a Indexed "$f" | tail -1 || true`,
+      ])
+      if (res.exitCode !== 0) return
+      const m = res.stdout.toString().match(/height \d+\/\d+ \([\d.]+%\)/)
       if (!m) return // no catch-up progress line yet
       const hy = m[0].replace(/^height /, '')
       if (hy === lastIndexLine) return // unchanged → don't repeat
@@ -362,11 +339,26 @@ export const main = sdk.setupMain(async ({ effects }) => {
     }
   }
 
+  const ignoredConfigKeys = [String.raw`externalip\[\]`, 'reindexchainstate']
+  if (!supportsFastSync(network)) ignoredConfigKeys.push('fastsync')
+  if (indexBlocked) ignoredConfigKeys.push('txindex', 'addrindex')
+  const configFilter = `/^[[:space:]]*(${ignoredConfigKeys.join('|')})[[:space:]]*=/Id`
+
   return sdk.Daemons.of(effects)
-    .addOneshot('nocow', {
+    .addOneshot('prepare-node', {
       subcontainer: null,
       exec: {
         fn: async () => {
+          // BCHD cannot negate INI booleans via CLI flags.
+          await bchdSub.execFail([
+            'sh',
+            '-c',
+            'if [ -e "$2" ]; then sed -E "$1" "$2" > "$3"; else : > "$3"; fi',
+            'sh',
+            configFilter,
+            `${rootDir}/bchd.conf`,
+            configFile,
+          ])
           try {
             const mkdirRes = await bchdSub.exec(['mkdir', '-p', rootDir])
             if (mkdirRes.exitCode !== 0) {
@@ -386,14 +378,6 @@ export const main = sdk.setupMain(async ({ effects }) => {
                 `nocow: chattr not applied for ${rootDir}; continuing startup`,
               )
             }
-            // Strip any legacy `externalip[]=` lines from bchd.conf. BCHD
-            // rejects these at config parse; we now pass --externalip via CLI
-            // from the list maintained in store.json by watchHosts.
-            await bchdSub.exec([
-              'sh',
-              '-c',
-              `test -f ${rootDir}/bchd.conf && sed -i '/^externalip\\[\\]=/d' ${rootDir}/bchd.conf || true`,
-            ])
           } catch (err) {
             console.warn(
               'nocow: unable to set NoCOW attributes; continuing startup',
@@ -408,16 +392,9 @@ export const main = sdk.setupMain(async ({ effects }) => {
     .addDaemon('primary', {
       subcontainer: bchdSub,
       exec: {
-        // Read again on every launch. With `fn`, a stop that arrives while the
-        // SDK launches BCHD would not reach it.
-        get command(): [string, ...string[]] {
-          return withDataLock(
-            'bchd',
-            ...bchdArgs,
-            ...(reindexChainstate ? ['--reindexchainstate'] : []),
-          )
-        },
+        command: withDataLock('bchd', ...bchdArgs),
         sigtermTimeout: 300_000,
+        ...(reindexRequest && { onStdout: forwardReindexOutput }),
       },
       ready: {
         display: 'RPC',
@@ -430,19 +407,16 @@ export const main = sdk.setupMain(async ({ effects }) => {
           // works here. No-op unless an index was just toggled on.
           await emitIndexRebuildProgress()
           try {
-            if (reindexChainstate) await followReindex()
             const res = await rpc('getinfo')
-            if (res.exitCode !== 0)
-              return { message: 'BCHD RPC is starting...', result: 'starting' }
-            // The RPC server starts only when a rebuild is done.
-            if (reindexChainstate) await dropReindexSwitch()
-            return { message: 'BCHD RPC is ready', result: 'success' }
+            return res.exitCode === 0
+              ? { message: 'BCHD RPC is ready', result: 'success' }
+              : { message: 'BCHD RPC is starting...', result: 'starting' }
           } catch {
             return { message: 'BCHD RPC is starting...', result: 'starting' }
           }
         },
       },
-      requires: ['nocow'],
+      requires: ['prepare-node'],
     })
     .addOneshot('clear-index-pending', {
       subcontainer: null,

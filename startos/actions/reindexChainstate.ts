@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { sdk } from '../sdk'
 import { bchdConf } from '../fileModels/bchd.conf'
-import { storeJson } from '../fileModels/store.json'
+import { shape, storeJson } from '../fileModels/store.json'
+import { fastSyncBlocksFullChain, Network } from '../utils'
 
 const needsEveryBlock =
   'The rebuild needs every block, so it does not work with Prune Depth or Fast Sync on, or after either was used.'
@@ -13,13 +15,12 @@ const chain = storeJson.read(({ network, pruneDepth, fastSyncUsed }) => ({
 const fastSync = bchdConf.read(({ fastsync }) => fastsync === 1)
 
 const blocksMissing = (
-  store: { network: string; pruneDepth: number; fastSyncUsed: boolean } | null,
+  store: { network: Network; pruneDepth: number; fastSyncUsed: boolean } | null,
   fastSyncOn: boolean | null,
 ) =>
   !!store &&
   (store.pruneDepth > 0 ||
-    // The other networks have no Fast Sync
-    (store.network === 'mainnet' && (store.fastSyncUsed || !!fastSyncOn)))
+    fastSyncBlocksFullChain(store.network, !!fastSyncOn, store.fastSyncUsed))
 
 export const reindexChainstate = sdk.Action.withoutInput(
   'reindex-chainstate',
@@ -40,12 +41,11 @@ export const reindexChainstate = sdk.Action.withoutInput(
   }),
   async ({ effects }) => {
     // A task can run an action that is disabled in the list
-    if (blocksMissing(await chain.once(), await fastSync.once()))
-      throw new Error(needsEveryBlock)
-
-    await storeJson.merge(effects, {
-      reindexChainstate: true,
-      fullySynced: false,
+    const fastSyncOn = await fastSync.once()
+    await storeJson.update(effects, (current) => {
+      const store = current ?? shape.parse({})
+      if (blocksMissing(store, fastSyncOn)) throw new Error(needsEveryBlock)
+      return { ...store, reindexRequest: randomUUID(), fullySynced: false }
     })
     await effects.restart()
     return {

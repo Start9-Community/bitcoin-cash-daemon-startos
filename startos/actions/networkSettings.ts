@@ -65,8 +65,7 @@ export const networkSettings = sdk.Action.withInput(
     await storeJson.merge(effects, {
       network: next,
       fullySynced: false,
-      // A pending rebuild was meant for the network we leave
-      reindexChainstate: false,
+      reindexRequest: null,
     })
     await effects.restart()
 

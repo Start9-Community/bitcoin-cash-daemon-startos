@@ -1,5 +1,9 @@
 import { sdk } from '../sdk'
-import { bchdConf, fullConfigSpec } from '../fileModels/bchd.conf'
+import {
+  bchdConf,
+  defaultMinRelayFee,
+  fullConfigSpec,
+} from '../fileModels/bchd.conf'
 
 export const mempoolSettings = sdk.Action.withInput(
   'mempool-settings',
@@ -23,7 +27,7 @@ export const mempoolSettings = sdk.Action.withInput(
     const conf = await bchdConf.read().once()
     return {
       excessiveblocksize: conf?.excessiveblocksize ?? 32000000,
-      minrelaytxfee: conf?.minrelaytxfee ?? 0.00001,
+      minrelaytxfee: conf?.minrelaytxfee ?? defaultMinRelayFee,
     }
   },
 

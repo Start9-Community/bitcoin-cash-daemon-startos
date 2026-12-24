@@ -24,6 +24,7 @@ const ini01 = z.union([
 
 const minRelayFee = 0.00000001
 const maxRelayFee = 21_000_000
+export const defaultMinRelayFee = 0.00001
 
 export const shape = z.looseObject({
   txindex: ini01.catch(1),
@@ -41,10 +42,9 @@ export const shape = z.looseObject({
   dbflushinterval: iniNumber.catch(1800),
   maxpeers: iniNumber.catch(125),
   excessiveblocksize: iniNumber.catch(32000000),
-  // BCHD does not start with a fee outside these limits
   minrelaytxfee: iniNumber
     .refine((fee) => fee >= minRelayFee && fee <= maxRelayFee)
-    .catch(0.00001),
+    .catch(defaultMinRelayFee),
 })
 
 export const bchdConf = FileHelper.ini(

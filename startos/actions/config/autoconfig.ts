@@ -1,11 +1,13 @@
 import { z } from '@start9labs/start-sdk'
 import {
   bchdConf,
+  defaultMinRelayFee,
   fullConfigSpec,
   shape as confShape,
 } from '../../fileModels/bchd.conf'
 import { shape as storeShape, storeJson } from '../../fileModels/store.json'
 import { sdk } from '../../sdk'
+import { fastSyncBlocksFullChain, supportsFastSync } from '../../utils'
 
 export const autoconfig = sdk.Action.withInput(
   'autoconfig',
@@ -34,9 +36,18 @@ export const autoconfig = sdk.Action.withInput(
   async ({ effects }) => {
     const conf = await bchdConf.read().once()
     const store = await storeJson.read().once()
+    const network = store?.network ?? 'mainnet'
+    const fastSyncSet = conf?.fastsync === 1
+    const indexBlocked = fastSyncBlocksFullChain(
+      network,
+      fastSyncSet,
+      store?.fastSyncUsed ?? false,
+    )
+    const txindex = !indexBlocked && conf?.txindex === 1
     return {
-      txindex: conf?.txindex === 1,
-      addrindex: conf?.txindex === 1 ? conf?.addrindex === 1 : false,
+      txindex,
+      addrindex: txindex && conf?.addrindex === 1,
+      fastsync: supportsFastSync(network) && fastSyncSet,
       prune: store?.pruneDepth ?? 0,
       grpcEnabled: (conf?.grpclisten ?? '') !== '',
       cfindex: conf?.nocfilters !== 1,
@@ -49,7 +60,7 @@ export const autoconfig = sdk.Action.withInput(
       torEnabled: store?.torEnabled ?? true,
       torIsolation: store?.torIsolation ?? false,
       excessiveblocksize: conf?.excessiveblocksize ?? 32000000,
-      minrelaytxfee: conf?.minrelaytxfee ?? 0.00001,
+      minrelaytxfee: conf?.minrelaytxfee ?? defaultMinRelayFee,
     }
   },
 
@@ -69,8 +80,14 @@ export const autoconfig = sdk.Action.withInput(
     if (input.prune !== undefined) storePatch.pruneDepth = pruneDepth
 
     // BCHD refuses to start with txindex/addrindex alongside --prune or --fastsync.
+    const network = store?.network ?? 'mainnet'
     const fastsync = input.fastsync ?? conf?.fastsync === 1
-    const fastSyncBlocked = fastsync || (store?.fastSyncUsed ?? false)
+    const setFastSync = supportsFastSync(network) && input.fastsync !== undefined
+    const fastSyncBlocked = fastSyncBlocksFullChain(
+      network,
+      fastsync,
+      store?.fastSyncUsed ?? false,
+    )
     const txindex =
       !fastSyncBlocked &&
       pruneDepth === 0 &&
@@ -80,9 +97,9 @@ export const autoconfig = sdk.Action.withInput(
       input.txindex !== undefined ||
       input.addrindex !== undefined ||
       input.prune !== undefined ||
-      input.fastsync !== undefined
+      setFastSync
     ) {
-      if (input.fastsync !== undefined) confPatch.fastsync = fastsync ? 1 : 0
+      if (setFastSync) confPatch.fastsync = fastsync ? 1 : 0
       confPatch.txindex = txindex ? 1 : 0
       confPatch.addrindex = addrindex ? 1 : 0
       storePatch.txindexCatchupPending =

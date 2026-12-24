@@ -59,8 +59,13 @@ export const deleteMainnetData = sdk.Action.withInput(
       },
     )
 
-    // Reset state flags so txindex and fastsync are available again on next sync.
-    await storeJson.merge(effects, emptyChainStatus)
+    await storeJson.update(effects, (store) =>
+      store && {
+        ...store,
+        ...emptyChainStatus,
+        ...(store.network === 'mainnet' && { reindexRequest: null }),
+      },
+    )
 
     return {
       version: '1' as const,

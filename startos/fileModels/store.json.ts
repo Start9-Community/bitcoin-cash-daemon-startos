@@ -1,5 +1,6 @@
 import { FileHelper, z } from '@start9labs/start-sdk'
 import { sdk } from '../sdk'
+import { NETWORKS } from '../utils'
 
 // These flags describe the stored chain, not the node's configuration.
 export const emptyChainStatus = {
@@ -10,13 +11,12 @@ export const emptyChainStatus = {
 export const shape = z.looseObject({
   rpcUser: z.string().catch('bchd'),
   rpcPassword: z.string().catch(''),
-  network: z
-    .enum(['mainnet', 'testnet3', 'testnet4', 'chipnet', 'regtest'])
-    .catch('mainnet'),
+  network: z.enum(NETWORKS).catch('mainnet'),
   fullySynced: z.boolean().catch(emptyChainStatus.fullySynced),
   fastSyncUsed: z.boolean().catch(emptyChainStatus.fastSyncUsed),
   reindexBlockchain: z.boolean().catch(false),
-  reindexChainstate: z.boolean().catch(false),
+  // Keep the ID after launch. BCHD records it with the rebuild's resume marker.
+  reindexRequest: z.uuid().nullable().catch(null),
   torEnabled: z.boolean().catch(true),
   torIsolation: z.boolean().catch(false),
   onionOnly: z.boolean().catch(false),
