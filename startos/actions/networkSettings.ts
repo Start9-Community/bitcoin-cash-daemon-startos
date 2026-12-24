@@ -65,6 +65,7 @@ export const networkSettings = sdk.Action.withInput(
     await storeJson.merge(effects, {
       network: next,
       fullySynced: false,
+      reindexRequest: null,
     })
     await effects.restart()
 
