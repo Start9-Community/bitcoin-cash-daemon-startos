@@ -95,7 +95,7 @@ selected network.
 
 ## Inbound peers through Tor
 
-To let other nodes reach yours without opening a port on your router, open **Interfaces → Peer Interface → Add Onion Service** in StartOS. BCHD restarts once and then announces the address to other nodes by itself.
+With Tor installed and running, open **Interfaces → Peer Interface → Add Onion Service** to let other nodes reach yours without opening a port on your router. A running BCHD restarts to announce the address. Peers connecting directly keep their existing per-IP limit.
 
 ## Outbound traffic
 
