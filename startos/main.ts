@@ -47,7 +47,14 @@ export const main = sdk.setupMain(async ({ effects }) => {
     throw new Error(
       'Onion-Only Mode requires Tor Routing. Enable Tor Routing in RPC & Peers Settings before starting BCHD.',
     )
-  const externalip = (store?.externalip ?? []).filter(Boolean)
+  // BCHD takes its own addresses only at startup. A new or removed onion address
+  // restarts it; a public IP can change by itself and waits for the next start.
+  const isOnion = (ip: string) => ip.includes('.onion')
+  const onions =
+    (await storeJson
+      .read((s) => s.externalip.filter(isOnion))
+      .const(effects)) ?? []
+  const publicIps = (store?.externalip ?? []).filter((ip) => ip && !isOnion(ip))
 
   const reindexRequest = store?.reindexRequest
   const rejection = `Chainstate reindex request ${reindexRequest} rejected:`
@@ -135,8 +142,17 @@ export const main = sdk.setupMain(async ({ effects }) => {
     bchdArgs.push(netFlag)
   }
 
-  for (const ip of externalip) {
+  for (const ip of [...onions, ...publicIps]) {
     bchdArgs.push(`--externalip=${ip}`)
+  }
+
+  // Every peer that comes in through Tor has the address of the StartOS bridge,
+  // and BCHD accepts five peers per address unless it is a loopback one.
+  const maxPeersPerIpSet = Object.entries(conf ?? {}).some(
+    ([key, val]) => key.toLowerCase() === 'maxpeersperip' && val !== undefined,
+  )
+  if (onions.length > 0 && !maxPeersPerIpSet) {
+    bchdArgs.push(`--maxpeersperip=${conf?.maxpeers ?? 125}`)
   }
 
   const fastSyncSet = conf?.fastsync === 1
@@ -579,7 +595,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
             }
           return {
             result: 'success' as const,
-            message: externalip.some((ip) => ip.includes('.onion'))
+            message: onions.length
               ? store?.torIsolation
                 ? 'Tor proxy active with stream isolation — inbound and outbound connections'
                 : 'Tor proxy active — inbound and outbound connections'
@@ -613,7 +629,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
             }
           return {
             result: 'success' as const,
-            message: externalip.some((ip) => ip && !ip.includes('.onion'))
+            message: publicIps.length
               ? 'Inbound and outbound connections'
               : 'Outbound only. Publish an IP address to enable inbound.',
           }

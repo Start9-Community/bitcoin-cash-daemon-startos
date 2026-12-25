@@ -185,6 +185,8 @@ Peer limits, Onion-Only Mode, Tor routing, Tor stream isolation, and whether to 
 - **Worth knowing:** stream isolation gives a fresh circuit per peer, and causes aggressive peer churn during initial sync. It is enabled on fresh installations; turn it off here if peer churn slows your sync. Advertising clearnet inbound is also off by default, and never happens in Onion-Only Mode.
 - **Onion-Only Mode requires Tor Routing.** BCHD refuses to start with Onion-Only Mode on and Tor Routing off, rather than making direct clearnet connections.
 - **Onion-Only Mode passes `--proxy` as well as `--onion`**, both Tor's SOCKS address: every outbound connection, clearnet peers and DNS seeding included, goes through Tor. BCHD has no `onlynet` option, so it cannot restrict peers to .onion addresses. It keeps `--listen`, because inbound onion connections arrive on the peer port.
+- **An onion address on the Peer interface raises BCHD's limit per address.** Every peer that comes in through Tor has the address of the StartOS bridge, and BCHD accepts five peers per address unless it is a loopback one. The package then passes `--maxpeersperip` with the value of `maxpeers`; a `maxpeersperip` line in `bchd.conf` is left alone. A ban still hits the shared address, so one misbehaving Tor peer keeps the others out until it ends.
+- **BCHD announces the onion addresses of the Peer interface**, and restarts by itself when one is added or removed, because it reads its own addresses only at startup. A changed public IP does not restart it and waits for the next start.
 
 ### Mempool & Block Policy — Configuration
 
@@ -201,12 +203,12 @@ Excessive block size and minimum relay fee. Writes `bchd.conf` only; a running B
 
 ### Maintenance — four actions
 
-| Action                   | Availability   | What it does                                              |
-| ------------------------ | -------------- | --------------------------------------------------------- |
+| Action                   | Availability   | What it does                                               |
+| ------------------------ | -------------- | ---------------------------------------------------------- |
 | Reindex Chainstate       | any            | Restarts BCHD to rebuild the UTXO set from existing blocks |
-| Delete Peer List         | `only-stopped` | Removes the cached peer addresses                         |
-| Delete Test Network Data | `only-stopped` | Deletes data for selected test networks                   |
-| Delete Mainnet Data      | `only-stopped` | Deletes the entire mainnet data directory                 |
+| Delete Peer List         | `only-stopped` | Removes the cached peer addresses                          |
+| Delete Test Network Data | `only-stopped` | Deletes data for selected test networks                    |
+| Delete Mainnet Data      | `only-stopped` | Deletes the entire mainnet data directory                  |
 
 - **Reindex Chainstate** records a new request ID and restarts. It rebuilds only the UTXO set, not the block index, so it is much faster than a full re-download — hours rather than days — and is the right response to a corrupted chainstate with intact blocks. There is no RPC until it is done; BCHD logs `Re-index progress` every five minutes.
   - **After a stop or crash**, BCHD retries an unsaved request, resumes a saved rebuild from its most recent checkpoint, and does not repeat a saved completion. Each launch passes the same request ID. BCHD stores that ID in the same transaction as the resume marker; neither an old log nor a successful RPC clears the request.
