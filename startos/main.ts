@@ -6,8 +6,7 @@ import {
   bchctlArgs,
   BlockchainInfo,
   blockchainSyncStatus,
-  Network,
-  NETWORKS,
+  fastSyncBlocksFullChain,
   networkFlag,
   grpcHostId,
   networkPorts,
@@ -16,10 +15,11 @@ import {
   rpcPlaintextPort,
   rpcRootCaFile,
   mainMounts,
+  supportsFastSync,
   waitingForSyncTarget,
   withDataLock,
 } from './utils'
-import { bchdConf } from './fileModels/bchd.conf'
+import { bchdConf, defaultMinRelayFee } from './fileModels/bchd.conf'
 import { storeJson } from './fileModels/store.json'
 
 export { mainMounts }
@@ -29,9 +29,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
 
   const conf = await bchdConf.read().const(effects)
   const store = await storeJson.read().once()
-  const network: Network = NETWORKS.includes(store?.network as Network)
-    ? (store!.network as Network)
-    : 'mainnet'
+  const network = store?.network ?? 'mainnet'
   const { rpc: rpcPort, peer: peerPort, grpc: grpcPort } = networkPorts[network]
   const netFlag = networkFlag[network]
   const netLabel = network.charAt(0).toUpperCase() + network.slice(1)
@@ -45,12 +43,35 @@ export const main = sdk.setupMain(async ({ effects }) => {
     throw new Error(
       'Onion-Only Mode requires Tor Routing. Enable Tor Routing in RPC & Peers Settings before starting BCHD.',
     )
-  const externalip = (store?.externalip ?? []).filter(Boolean)
+  // Public-IP changes apply on the next start without causing a restart.
+  const isOnion = (ip: string) => ip.includes('.onion')
+  const onions =
+    (await storeJson
+      .read((s) => s.externalip.filter(isOnion))
+      .const(effects)) ?? []
+  const publicIps = (store?.externalip ?? []).filter((ip) => ip && !isOnion(ip))
 
-  // Read and clear reindex flags
-  const reindexChainstate = store?.reindexChainstate ?? false
-  if (reindexChainstate) {
-    await storeJson.merge(effects, { reindexChainstate: false })
+  const reindexRequest = store?.reindexRequest
+  const rejection = `Chainstate reindex request ${reindexRequest} rejected:`
+  let outputTail = ''
+  let notifiedOfRejection = false
+  function forwardReindexOutput(chunk: Buffer | string) {
+    process.stdout.write(chunk)
+    if (notifiedOfRejection) return
+    const output = outputTail + chunk.toString()
+    outputTail = output.slice(1 - rejection.length)
+    if (!output.includes(rejection)) return
+    notifiedOfRejection = true
+    void sdk.notification
+      .create(effects, {
+        level: 'warning',
+        title: 'Reindex Chainstate cancelled',
+        message:
+          'BCHD needs every block to rebuild the UTXO set. Turn off Prune Depth and Fast Sync before reindexing. If either has already removed blocks, delete this network’s data and sync again instead.',
+      })
+      .catch((err) =>
+        console.warn('Unable to report the rejected reindex:', err),
+      )
   }
 
   // Per-index rebuild visibility (logs only). When an index is toggled on, BCHD
@@ -90,7 +111,8 @@ export const main = sdk.setupMain(async ({ effects }) => {
     ],
     ([address]) => new URL(`socks5://${address}`).port,
   ).const()
-  const torSocks = `${await sdk.getOsIp(effects)}:${torPort}`
+  const bridgeIp = await sdk.getOsIp(effects)
+  const torSocks = `${bridgeIp}:${torPort}`
 
   // Track Tor install/run state dynamically for the health check (no restart).
   // Registered unconditionally so it arms and heals regardless of start order.
@@ -102,8 +124,9 @@ export const main = sdk.setupMain(async ({ effects }) => {
     return { cancel: false }
   })
 
+  const configFile = '/tmp/bchd.conf'
   const bchdArgs: string[] = [
-    `--configfile=${rootDir}/bchd.conf`,
+    `--configfile=${configFile}`,
     `--datadir=${rootDir}`,
     `--rpcuser=${rpcUser}`,
     `--rpcpass=${rpcPassword}`,
@@ -115,14 +138,27 @@ export const main = sdk.setupMain(async ({ effects }) => {
     bchdArgs.push(netFlag)
   }
 
-  for (const ip of externalip) {
+  for (const ip of [...onions, ...publicIps]) {
     bchdArgs.push(`--externalip=${ip}`)
   }
+
+  // The Peer onion forwarder presents the bridge IP to BCHD.
+  if (onions.length > 0) {
+    bchdArgs.push(`--sharedpeerip=${bridgeIp}`)
+  }
+
+  const fastSyncSet = conf?.fastsync === 1
+  const fastSyncOn = supportsFastSync(network) && fastSyncSet
+  const indexBlocked = fastSyncBlocksFullChain(
+    network,
+    fastSyncSet,
+    store?.fastSyncUsed ?? false,
+  )
 
   // txindex / addrindex (independent toggles, both incompatible with fastsync).
   // addrindex requires txindex; it's the slow index (issue #219) so it's only
   // passed when explicitly enabled alongside txindex.
-  const txindexOn = conf?.txindex === 1
+  const txindexOn = !indexBlocked && conf?.txindex === 1
   const addrindexOn = conf?.addrindex === 1
   if (txindexOn) {
     bchdArgs.push('--txindex')
@@ -132,7 +168,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
   }
 
   // fastsync: skip block validation before latest checkpoint (incompatible with txindex/addrindex)
-  if (conf?.fastsync === 1) {
+  if (fastSyncOn) {
     bchdArgs.push('--fastsync')
   }
 
@@ -150,11 +186,6 @@ export const main = sdk.setupMain(async ({ effects }) => {
     bchdArgs.push(`--grpclisten=:${grpcPort}`)
   }
 
-  // Reindex chainstate (cleared from store above so it only applies once)
-  if (reindexChainstate) {
-    bchdArgs.push('--reindexchainstate')
-  }
-
   // BIP 157/158 compact block filters
   if (conf?.nocfilters === 1) {
     bchdArgs.push('--nocfilters')
@@ -165,6 +196,10 @@ export const main = sdk.setupMain(async ({ effects }) => {
   if (pruneDepth > 0) {
     bchdArgs.push('--prune')
     bchdArgs.push(`--prunedepth=${pruneDepth}`)
+  }
+
+  if (reindexRequest) {
+    bchdArgs.push(`--reindexchainstaterequest=${reindexRequest}`)
   }
 
   bchdArgs.push(`--dbcachesize=${conf?.dbcachesize ?? 450}`)
@@ -180,6 +215,9 @@ export const main = sdk.setupMain(async ({ effects }) => {
   if (conf?.nopeerbloomfilters === 1) {
     bchdArgs.push('--nopeerbloomfilters')
   }
+  // Older versions could save a fee of 0, which BCHD refuses. The argument wins
+  // over bchd.conf, and the model reads such a value as the default.
+  bchdArgs.push(`--minrelaytxfee=${conf?.minrelaytxfee ?? defaultMinRelayFee}`)
 
   // Mint RPC/gRPC TLS cert + key from the StartOS CA on every start so the
   // certificate covers startos.internal, the bridge/container IPs, and every
@@ -216,7 +254,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
       'startos.internal',
       await sdk.getContainerIp(effects).const(),
       '127.0.0.1',
-      await sdk.getOsIp(effects),
+      bridgeIp,
       ...rpcServed,
       ...grpcServed,
     ]),
@@ -315,11 +353,26 @@ export const main = sdk.setupMain(async ({ effects }) => {
     }
   }
 
+  const ignoredConfigKeys = [String.raw`externalip\[\]`, 'reindexchainstate']
+  if (!supportsFastSync(network)) ignoredConfigKeys.push('fastsync')
+  if (indexBlocked) ignoredConfigKeys.push('txindex', 'addrindex')
+  const configFilter = `/^[[:space:]]*(${ignoredConfigKeys.join('|')})[[:space:]]*=/Id`
+
   return sdk.Daemons.of(effects)
-    .addOneshot('nocow', {
+    .addOneshot('prepare-node', {
       subcontainer: null,
       exec: {
         fn: async () => {
+          // BCHD cannot negate INI booleans via CLI flags.
+          await bchdSub.execFail([
+            'sh',
+            '-c',
+            'if [ -e "$2" ]; then sed -E "$1" "$2" > "$3"; else : > "$3"; fi',
+            'sh',
+            configFilter,
+            `${rootDir}/bchd.conf`,
+            configFile,
+          ])
           try {
             const mkdirRes = await bchdSub.exec(['mkdir', '-p', rootDir])
             if (mkdirRes.exitCode !== 0) {
@@ -339,14 +392,6 @@ export const main = sdk.setupMain(async ({ effects }) => {
                 `nocow: chattr not applied for ${rootDir}; continuing startup`,
               )
             }
-            // Strip any legacy `externalip[]=` lines from bchd.conf. BCHD
-            // rejects these at config parse; we now pass --externalip via CLI
-            // from the list maintained in store.json by watchHosts.
-            await bchdSub.exec([
-              'sh',
-              '-c',
-              `test -f ${rootDir}/bchd.conf && sed -i '/^externalip\\[\\]=/d' ${rootDir}/bchd.conf || true`,
-            ])
           } catch (err) {
             console.warn(
               'nocow: unable to set NoCOW attributes; continuing startup',
@@ -363,6 +408,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
       exec: {
         command: withDataLock('bchd', ...bchdArgs),
         sigtermTimeout: 300_000,
+        ...(reindexRequest && { onStdout: forwardReindexOutput }),
       },
       ready: {
         display: 'RPC',
@@ -384,7 +430,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
           }
         },
       },
-      requires: ['nocow'],
+      requires: ['prepare-node'],
     })
     .addOneshot('clear-index-pending', {
       subcontainer: null,
@@ -443,8 +489,6 @@ export const main = sdk.setupMain(async ({ effects }) => {
       subcontainer: null,
       exec: {
         fn: async () => {
-          const fastSyncOn =
-            (await bchdConf.read((c) => c.fastsync).once()) === 1
           // Persist Fast Sync history before the config write can restart BCHD.
           await storeJson.merge(effects, {
             fullySynced: true,
@@ -554,7 +598,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
             }
           return {
             result: 'success' as const,
-            message: externalip.some((ip) => ip.includes('.onion'))
+            message: onions.length
               ? store?.torIsolation
                 ? 'Tor proxy active with stream isolation — inbound and outbound connections'
                 : 'Tor proxy active — inbound and outbound connections'
@@ -588,7 +632,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
             }
           return {
             result: 'success' as const,
-            message: externalip.some((ip) => ip && !ip.includes('.onion'))
+            message: publicIps.length
               ? 'Inbound and outbound connections'
               : 'Outbound only. Publish an IP address to enable inbound.',
           }

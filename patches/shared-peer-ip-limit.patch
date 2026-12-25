@@ -1,0 +1,182 @@
+Retire when BCHD can raise the peer limit for a single forwarding IP.
+
+diff --git a/config.go b/config.go
+index eb2d112d..01fe79e2 100644
+--- a/config.go
++++ b/config.go
+@@ -116,6 +116,7 @@ type config struct {
+ 	Listeners               []string      `long:"listen" description:"Add an interface/port to listen for connections (default all interfaces port: 8333, testnet: 18333)"`
+ 	MaxPeers                int           `long:"maxpeers" description:"Max number of inbound and outbound peers, keeping --targetoutboundpeers of them for outbound peers -- Persistent peers, from --addpeer, --connect or addnode, are not counted"`
+ 	MaxPeersPerIP           int           `long:"maxpeersperip" description:"Max number of inbound and outbound peers per IP -- Local addresses, such as a Tor daemon's, are not limited"`
++	SharedPeerIP            string        `long:"sharedpeerip" no-ini:"true" description:"IP of a shared peer forwarder; maxpeers is its per-IP limit unless maxpeersperip is explicitly set"`
+ 	MinSyncPeerNetworkSpeed uint64        `long:"minsyncpeernetworkspeed" description:"Disconnect sync peers slower than this threshold in bytes/sec"`
+ 	DisableBanning          bool          `long:"nobanning" description:"Disable banning of misbehaving peers"`
+ 	BanDuration             time.Duration `long:"banduration" description:"How long to ban misbehaving peers.  Valid time units are {s, m, h}.  Minimum 1 second"`
+@@ -208,6 +209,7 @@ type config struct {
+ 	DBCacheSize             uint64        `long:"dbcachesize" description:"The maximum size in MiB of the database cache"`
+ 	DBFlushInterval         uint32        `long:"dbflushinterval" description:"The number of seconds between database flushes"`
+ 	PrometheusListen        string        `long:"prometheus" description:"Specify an (addr):port to serve prometheus metrics (for example :9000 or my-interface:9000, default disabled)"`
++	sharedPeerIP            net.IP
+ 	lookup                  func(string) ([]net.IP, error)
+ 	oniondial               func(string, string, time.Duration) (net.Conn, error)
+ 	dial                    func(string, string, time.Duration) (net.Conn, error)
+@@ -778,6 +780,19 @@ func loadConfig() (*config, []string, error) {
+ 		return nil, nil, err
+ 	}
+ 
++	if cfg.SharedPeerIP != "" {
++		ip := net.ParseIP(cfg.SharedPeerIP)
++		if ip == nil {
++			err := fmt.Errorf("%s: sharedpeerip must be an IP address -- parsed [%s]", funcName, cfg.SharedPeerIP)
++			fmt.Fprintln(os.Stderr, err)
++			fmt.Fprintln(os.Stderr, usageMessage)
++			return nil, nil, err
++		}
++		if !parser.FindOptionByLongName("maxpeersperip").IsSet() {
++			cfg.sharedPeerIP = ip
++		}
++	}
++
+ 	if cfg.GrpcMaxFilterEntries < 0 {
+ 		str := "%s: The grpcmaxfilterentries option may not be less " +
+ 			"than 0 -- parsed [%d]"
+diff --git a/config_test.go b/config_test.go
+index 3ab12729..e02b0fe2 100644
+--- a/config_test.go
++++ b/config_test.go
+@@ -442,6 +442,43 @@ func TestGrpcMaxConcurrentCalls(t *testing.T) {
+ 	}
+ }
+ 
++func TestSharedPeerIPLimit(t *testing.T) {
++	const host = "10.0.3.1"
++	const sharedIPArg = "--sharedpeerip=" + host
++	oldArgs := os.Args
++	t.Cleanup(func() { os.Args = oldArgs })
++
++	for _, test := range []struct {
++		name string
++		ini  string
++		args []string
++		want int
++	}{
++		{"no shared IP", "", nil, 5},
++		{"shared IP", "", []string{sharedIPArg}, 20},
++		{"explicit default", "maxpeersperip=5\n", []string{sharedIPArg}, 5},
++		{"sectioned INI", "[Application Options]\nMaxPeersPerIP=3\n", []string{sharedIPArg}, 3},
++		{"CLI limit", "", []string{sharedIPArg, "--maxpeersperip=4"}, 4},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			dir := t.TempDir()
++			path := filepath.Join(dir, "bchd.conf")
++			if err := os.WriteFile(path, []byte(test.ini), 0600); err != nil {
++				t.Fatal(err)
++			}
++			os.Args = append([]string{"bchd", "--configfile=" + path,
++				"--datadir=" + dir, "--logdir=" + dir, "--maxpeers=20"}, test.args...)
++			loaded, _, err := loadConfig()
++			if err != nil {
++				t.Fatal(err)
++			}
++			if limit, _ := loaded.peerIPLimitReached(host, 0); limit != test.want {
++				t.Fatalf("limit for %s is %d, want %d", host, limit, test.want)
++			}
++		})
++	}
++}
++
+ // TestMaxPeers ensures --maxpeers defaults to 125, takes 0 and larger values,
+ // and refuses a negative one, with which the server could not make its peer
+ // queues and panicked at start.
+diff --git a/server.go b/server.go
+index 77d4c434..475bc6c3 100644
+--- a/server.go
++++ b/server.go
+@@ -2823,11 +2823,9 @@ func (s *server) handleAddPeerMsg(state *peerState, sp *serverPeer) bool {
+ 		delete(state.banned, host)
+ 	}
+ 
+-	// Limit max number of total peers per ip.  A local address is not
+-	// limited, as inbound onion peers usually come from it.
+-	if !isLocalHost(host) && state.CountIP(host) >= cfg.MaxPeersPerIP {
++	if limit, reached := cfg.peerIPLimitReached(host, state.CountIP(host)); reached {
+ 		srvrLog.Infof("Max peers per IP reached [%d] - disconnecting peer %s",
+-			cfg.MaxPeersPerIP, sp)
++			limit, sp)
+ 		sp.Disconnect()
+ 
+ 		return false
+@@ -3476,6 +3474,14 @@ func isLocalHost(host string) bool {
+ 	return ip != nil && addrmgr.IsLocal(&wire.NetAddress{IP: ip})
+ }
+ 
++func (cfg *config) peerIPLimitReached(host string, count int) (int, bool) {
++	limit := cfg.MaxPeersPerIP
++	if cfg.sharedPeerIP != nil && cfg.sharedPeerIP.Equal(net.ParseIP(host)) {
++		limit = cfg.MaxPeers
++	}
++	return limit, count >= limit && !isLocalHost(host)
++}
++
+ // targetOutboundPeers returns the number of outbound peers the connection
+ // manager maintains: --targetoutboundpeers, but no more than --maxpeers.
+ func targetOutboundPeers() uint32 {
+@@ -3517,9 +3523,9 @@ func (s *server) admitInbound(addr net.Addr) func() {
+ 		}
+ 		delete(s.inboundBans, host)
+ 	}
+-	if !isLocalHost(host) && s.inboundHosts[host] >= cfg.MaxPeersPerIP {
++	if limit, reached := cfg.peerIPLimitReached(host, s.inboundHosts[host]); reached {
+ 		srvrLog.Debugf("Inbound connection from %s refused - max peers "+
+-			"per IP reached [%d]", host, cfg.MaxPeersPerIP)
++			"per IP reached [%d]", host, limit)
+ 		return nil
+ 	}
+ 	if s.inboundTotal >= maxInboundPeers() {
+diff --git a/server_test.go b/server_test.go
+index 10efc36a..1064071a 100644
+--- a/server_test.go
++++ b/server_test.go
+@@ -669,6 +669,42 @@ func TestLocalHostNoPerIPLimit(t *testing.T) {
+ 	}
+ }
+ 
++func TestSharedPeerIPAdmission(t *testing.T) {
++	const sharedHost = "10.0.3.1"
++	for _, test := range []struct {
++		host string
++		want bool
++	}{
++		{sharedHost, true},
++		{"10.0.3.2", false},
++	} {
++		t.Run(test.host, func(t *testing.T) {
++			s := newInboundTestServer(t, 2, 10)
++			cfg.sharedPeerIP = net.ParseIP(sharedHost)
++			s.inboundHosts[test.host] = 2
++			s.inboundTotal = 2
++			addr := &net.TCPAddr{IP: net.ParseIP(test.host), Port: 18444}
++			release := s.admitInbound(addr)
++			if (release != nil) != test.want {
++				t.Fatalf("admission before handshake: got %v, want %v", release != nil, test.want)
++			}
++			if release != nil {
++				release()
++			}
++
++			s = newAddPeerTestServer(t, 10, 2)
++			cfg.MaxPeersPerIP = 2
++			cfg.sharedPeerIP = net.ParseIP(sharedHost)
++			state := newTestPeerState()
++			state.connectionCount[test.host] = 2
++			sp := newInboundTestPeer(t, s, test.host)
++			if added := s.handleAddPeerMsg(state, sp); added != test.want {
++				t.Fatalf("admission after handshake: got %v, want %v", added, test.want)
++			}
++		})
++	}
++}
++
+ // TestDisconnectNodeReleasesIP ensures peers disconnected through the RPC
+ // server, by address as it does, no longer count toward their host's per-IP
+ // limit once they are done, including every outbound peer with the address.

@@ -63,18 +63,18 @@ All settings are actions on the service page.
 - **Chain Network** — mainnet (default), testnet3, testnet4, chipnet, or regtest. Every port changes with it, and each network keeps its own data.
 - **Node Settings** — transaction and address indexes, Fast Sync, pruning, the gRPC toggle, bloom filters, compact block filters, and cache sizes.
 - **RPC & Peers Settings** — maximum peers, Onion-Only Mode, Tor routing and stream isolation, and whether to advertise a clearnet address for inbound peers. Onion-Only Mode requires Tor Routing; BCHD will not start if you leave Onion-Only Mode on and turn Tor Routing off.
-- **Mempool & Block Policy** — excessive block size and the minimum relay fee.
+- **Mempool & Block Policy** — excessive block size and the minimum relay fee, which must be above 0. Excessive Block Size does not decide which blocks are valid, except on regtest.
 
-Changing Prune Depth under **Node Settings** restarts BCHD immediately.
+If BCHD is running, saving a changed setting restarts it.
 
 Two settings under **Node Settings** are worth reading before you change them:
 
-- **Address Index** is the slow one. It can turn a one-to-two-day sync into weeks, and Fulcrum BCH and BCH Explorer do not need it — they build their own. Leave it off unless something queries addresses from BCHD directly.
-- **Fast Sync** cannot be undone. It skips every block before the last checkpoint, so those blocks are never downloaded and the transaction index can never be built afterwards. Recovering means **Delete Mainnet Data** and a full re-sync from scratch.
+- **Address Index** is the slow one. It can turn a one-to-two-day sync into weeks, and Fulcrum BCH and BCH Explorer do not need it — they build their own. Leave it off unless something queries addresses from BCHD directly. If it was on before the update to package `0.22.4:0`, BCHD builds it again on the first start and does not sync or answer until that is done; turning it off ends the wait.
+- **Fast Sync** cannot be undone. It skips every block before the last checkpoint, so those blocks are never downloaded and the transaction index can never be built afterwards. Recovering means **Delete Mainnet Data** and a full re-sync from scratch. It works on mainnet only, and must stay on until the node is synced. It is then turned off by itself.
 
 ## Maintenance actions
 
-- **Reindex Chainstate** — rebuild only the UTXO set from the blocks you already have. Use it if the chainstate is corrupted but the blocks are intact; it restarts the node and takes hours.
+- **Reindex Chainstate** — rebuild only the UTXO set from the blocks you already have. Use it if the chainstate is corrupted but the blocks are intact; it restarts the node and takes hours. You can stop BCHD in between; it continues from its last saved progress. An unsaved rebuild starts again after a crash without rerunning the action. It needs every block, so it does not work on a node that is or was pruned, or that used Fast Sync. Leave Prune Depth and Fast Sync off until it is done. BCHD 0.22.3 changed Regtest rules; upstream recommends starting Regtest from an empty data directory after upgrading.
 - **Delete Peer List** — forget cached peers and rediscover from DNS seeds. The service must be stopped.
 - **Delete Test Network Data** — wipe data for test networks you no longer need. Switch away from a test network before deleting it, and stop BCHD before running this action.
 - **Delete Mainnet Data** — stop BCHD, then delete the mainnet blockchain and start over. Configuration and credentials are kept. This is the way to recover the transaction index after using Fast Sync.
@@ -92,6 +92,10 @@ selected network.
 | testnet4 | 28332          | 28333 | 28335      |
 | chipnet  | 48334          | 48333 | 48335      |
 | regtest  | 18444          | 18445 | 18446      |
+
+## Inbound peers through Tor
+
+With Tor installed and running, open **Interfaces → Peer Interface → Add Onion Service** to let other nodes reach yours without opening a port on your router. A running BCHD restarts to announce the address. Peers connecting directly keep their existing per-IP limit.
 
 ## Outbound traffic
 
