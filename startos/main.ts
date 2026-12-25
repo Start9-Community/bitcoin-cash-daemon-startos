@@ -43,8 +43,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
     throw new Error(
       'Onion-Only Mode requires Tor Routing. Enable Tor Routing in RPC & Peers Settings before starting BCHD.',
     )
-  // BCHD takes its own addresses only at startup. A new or removed onion address
-  // restarts it; a public IP can change by itself and waits for the next start.
+  // Public-IP changes apply on the next start without causing a restart.
   const isOnion = (ip: string) => ip.includes('.onion')
   const onions =
     (await storeJson
@@ -112,7 +111,8 @@ export const main = sdk.setupMain(async ({ effects }) => {
     ],
     ([address]) => new URL(`socks5://${address}`).port,
   ).const()
-  const torSocks = `${await sdk.getOsIp(effects)}:${torPort}`
+  const bridgeIp = await sdk.getOsIp(effects)
+  const torSocks = `${bridgeIp}:${torPort}`
 
   // Track Tor install/run state dynamically for the health check (no restart).
   // Registered unconditionally so it arms and heals regardless of start order.
@@ -142,13 +142,9 @@ export const main = sdk.setupMain(async ({ effects }) => {
     bchdArgs.push(`--externalip=${ip}`)
   }
 
-  // Every peer that comes in through Tor has the address of the StartOS bridge,
-  // and BCHD accepts five peers per address unless it is a loopback one.
-  const maxPeersPerIpSet = Object.entries(conf ?? {}).some(
-    ([key, val]) => key.toLowerCase() === 'maxpeersperip' && val !== undefined,
-  )
-  if (onions.length > 0 && !maxPeersPerIpSet) {
-    bchdArgs.push(`--maxpeersperip=${conf?.maxpeers ?? 125}`)
+  // The Peer onion forwarder presents the bridge IP to BCHD.
+  if (onions.length > 0) {
+    bchdArgs.push(`--sharedpeerip=${bridgeIp}`)
   }
 
   const fastSyncSet = conf?.fastsync === 1
@@ -258,7 +254,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
       'startos.internal',
       await sdk.getContainerIp(effects).const(),
       '127.0.0.1',
-      await sdk.getOsIp(effects),
+      bridgeIp,
       ...rpcServed,
       ...grpcServed,
     ]),

@@ -13,7 +13,7 @@ export const current = VersionInfo.of({
 - BCHD no longer relays transactions without a fee. Minimum Relay Fee must be above 0, and a saved 0 becomes the default 0.00001.
 - Fast Sync works on Mainnet only and is now ignored on the other networks.
 - Excessive Block Size no longer decides which blocks are valid, except on Regtest. It sets the block size BCHD announces to its peers and its message limits.
-- Fix: BCHD now accepts more than five peers at a time through Tor. They all reach it from the same address, and BCHD allows five connections per address. With an onion address on the Peer Interface, that limit is now your Max Peers setting, unless bchd.conf has its own maxpeersperip line.
+- BCHD can now accept more than five peers at a time through Tor. With an onion address on the Peer Interface, only the StartOS bridge IP uses Max Peers as its per-IP limit, unless bchd.conf sets maxpeersperip. Other IPs keep their existing limit.
 - BCHD now restarts by itself when you add an onion address to the Peer Interface or remove one, so the change takes effect right away.`,
     es_ES: `- Actualiza BCHD a la versión 0.22.4: sincronización más rápida, correcciones de seguridad y de consenso, pruebas de doble gasto y compatibilidad con Tor v3, con la que el nodo puede anunciar su propia dirección onion. BCHD usa más memoria que antes, sobre todo durante una sincronización.
 - Si Address Index está activado, BCHD vuelve a construirlo en el primer arranque. En Mainnet esto es muy lento y, hasta que termina, el nodo no sincroniza ni responde a otros servicios. Si nada lo necesita, desactívalo en Node Settings. Fulcrum y BCH Explorer no lo necesitan.
@@ -22,7 +22,7 @@ export const current = VersionInfo.of({
 - BCHD ya no retransmite transacciones sin comisión. Minimum Relay Fee debe ser mayor que 0, y un 0 guardado pasa al valor predeterminado, 0.00001.
 - Fast Sync solo funciona en Mainnet y ahora se ignora en las demás redes.
 - Excessive Block Size ya no decide qué bloques son válidos, salvo en Regtest. Fija el tamaño de bloque que BCHD anuncia a sus pares y sus límites de mensajes.
-- Corrección: BCHD ya acepta más de cinco pares a la vez a través de Tor. Todos llegan desde la misma dirección, y BCHD permite cinco conexiones por dirección. Con una dirección onion en Peer Interface, ese límite es ahora tu ajuste Max Peers, salvo que bchd.conf tenga su propia línea maxpeersperip.
+- BCHD ya puede aceptar más de cinco pares a la vez a través de Tor. Con una dirección onion en Peer Interface, solo la IP del puente de StartOS usa Max Peers como límite por IP, salvo que bchd.conf defina maxpeersperip. Las demás direcciones conservan su límite.
 - BCHD se reinicia ahora por sí solo cuando añades o quitas una dirección onion en Peer Interface, así que el cambio se aplica enseguida.`,
     de_DE: `- Aktualisiert BCHD auf 0.22.4: schnellere Synchronisierung, Sicherheits- und Konsenskorrekturen, Double-Spend-Proofs und Unterstützung für Tor v3, sodass der Knoten seine eigene Onion-Adresse bekannt geben kann. BCHD braucht mehr Speicher als bisher, vor allem während einer Synchronisierung.
 - Ist Address Index eingeschaltet, baut BCHD ihn beim ersten Start neu auf. Auf Mainnet dauert das sehr lange, und bis dahin synchronisiert der Knoten nicht und antwortet anderen Diensten nicht. Wenn ihn nichts braucht, schalte ihn in den Node Settings aus. Fulcrum und der BCH Explorer brauchen ihn nicht.
@@ -31,7 +31,7 @@ export const current = VersionInfo.of({
 - BCHD leitet keine Transaktionen ohne Gebühr mehr weiter. Minimum Relay Fee muss über 0 liegen, und eine gespeicherte 0 wird zum Standardwert 0.00001.
 - Fast Sync funktioniert nur auf Mainnet und wird in den anderen Netzwerken jetzt ignoriert.
 - Excessive Block Size entscheidet nicht mehr, welche Blöcke gültig sind, außer auf Regtest. Es legt die Blockgröße fest, die BCHD seinen Peers mitteilt, und seine Nachrichtenlimits.
-- Korrektur: BCHD nimmt jetzt mehr als fünf Peers gleichzeitig über Tor an. Sie kommen alle von derselben Adresse, und BCHD erlaubt fünf Verbindungen pro Adresse. Mit einer Onion-Adresse unter Peer Interface gilt dafür jetzt deine Einstellung Max Peers, außer bchd.conf hat eine eigene Zeile maxpeersperip.
+- BCHD kann jetzt mehr als fünf Peers gleichzeitig über Tor annehmen. Mit einer Onion-Adresse unter Peer Interface gilt Max Peers nur für die IP der StartOS-Bridge als Limit pro IP, sofern bchd.conf kein maxpeersperip setzt. Für andere IPs ändert sich das Limit nicht.
 - BCHD startet jetzt von selbst neu, wenn du unter Peer Interface eine Onion-Adresse hinzufügst oder entfernst. Die Änderung gilt damit sofort.`,
     pl_PL: `- Aktualizuje BCHD do wersji 0.22.4: szybsza synchronizacja, poprawki bezpieczeństwa i konsensusu, dowody podwójnego wydania (double spend proofs) oraz obsługa Tor v3, dzięki której węzeł może ogłaszać własny adres onion. BCHD używa więcej pamięci niż wcześniej, zwłaszcza podczas synchronizacji.
 - Jeśli Address Index jest włączony, BCHD buduje go od nowa przy pierwszym uruchomieniu. W sieci Mainnet trwa to bardzo długo, a do tego czasu węzeł nie synchronizuje się i nie odpowiada innym usługom. Jeśli nic go nie potrzebuje, wyłącz go w Node Settings. Fulcrum i BCH Explorer go nie potrzebują.
@@ -40,7 +40,7 @@ export const current = VersionInfo.of({
 - BCHD nie przekazuje już transakcji bez opłaty. Minimum Relay Fee musi być większe od 0, a zapisane 0 zmienia się na wartość domyślną 0.00001.
 - Fast Sync działa tylko w sieci Mainnet, a w pozostałych sieciach jest teraz ignorowany.
 - Excessive Block Size nie decyduje już o tym, które bloki są prawidłowe, z wyjątkiem sieci Regtest. Określa rozmiar bloku, który BCHD podaje swoim peerom, oraz limity wiadomości.
-- Poprawka: BCHD przyjmuje teraz więcej niż pięć węzłów naraz przez Tor. Wszystkie łączą się z tego samego adresu, a BCHD pozwala na pięć połączeń z jednego adresu. Gdy Peer Interface ma adres onion, limitem jest teraz ustawienie Max Peers, chyba że bchd.conf ma własny wiersz maxpeersperip.
+- BCHD może teraz przyjąć więcej niż pięć węzłów naraz przez Tor. Gdy Peer Interface ma adres onion, tylko adres IP mostu StartOS używa ustawienia Max Peers jako limitu na adres, chyba że bchd.conf ustawia maxpeersperip. Pozostałe adresy zachowują dotychczasowy limit.
 - BCHD uruchamia się teraz ponownie samo po dodaniu lub usunięciu adresu onion w Peer Interface, więc zmiana działa od razu.`,
     fr_FR: `- Met à jour BCHD vers la version 0.22.4 : synchronisation plus rapide, correctifs de sécurité et de consensus, preuves de double dépense et prise en charge de Tor v3, grâce à laquelle le nœud peut annoncer sa propre adresse onion. BCHD utilise plus de mémoire qu’avant, surtout pendant une synchronisation.
 - Si Address Index est activé, BCHD le reconstruit au premier démarrage. Sur Mainnet, c’est très long, et jusqu’à la fin le nœud ne se synchronise pas et ne répond pas aux autres services. Si rien n’en a besoin, désactivez-le dans Node Settings. Fulcrum et BCH Explorer n’en ont pas besoin.
@@ -49,7 +49,7 @@ export const current = VersionInfo.of({
 - BCHD ne relaie plus les transactions sans frais. Minimum Relay Fee doit être supérieur à 0, et un 0 enregistré prend la valeur par défaut, 0.00001.
 - Fast Sync ne fonctionne que sur Mainnet et est désormais ignoré sur les autres réseaux.
 - Excessive Block Size ne décide plus quels blocs sont valides, sauf sur Regtest. Il fixe la taille de bloc que BCHD annonce à ses pairs et ses limites de message.
-- Correction : BCHD accepte désormais plus de cinq pairs à la fois par Tor. Ils arrivent tous de la même adresse, et BCHD autorise cinq connexions par adresse. Avec une adresse onion dans Peer Interface, cette limite est désormais votre réglage Max Peers, sauf si bchd.conf contient sa propre ligne maxpeersperip.
+- BCHD peut désormais accepter plus de cinq pairs à la fois via Tor. Avec une adresse onion dans Peer Interface, seule l’IP du pont StartOS utilise Max Peers comme limite par IP, sauf si bchd.conf définit maxpeersperip. Les autres adresses gardent leur limite.
 - BCHD redémarre désormais de lui-même lorsque vous ajoutez ou retirez une adresse onion dans Peer Interface ; la modification s’applique donc aussitôt.`,
   },
   migrations: {
