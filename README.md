@@ -50,7 +50,7 @@ One image, built from the BCHD release pinned in `upstream-project` with the pat
 
 The image also ships `bchctl`, which the package uses for its health checks. TLS certificates are minted from the StartOS CA on every start.
 
-**BCHD gets its settings from a runtime copy of `bchd.conf` and from flags; the flags win.** The copy omits legacy `externalip[]` and persistent `reindexchainstate` lines. It also omits Fast Sync on test networks and index flags when mainnet Fast Sync forbids indexing. Other lines, such as `dbflushinterval`, `excessiveblocksize`, and hand-edited `gcpercent=10`, reach BCHD unchanged.
+**BCHD gets its settings from a runtime copy of `bchd.conf` and from flags; the flags win.** The copy omits legacy `externalip[]`, persistent `reindexchainstate`, and Fast Sync lines. It also omits index flags when Mainnet Fast Sync forbids indexing. Other lines, such as `dbflushinterval`, `excessiveblocksize`, and hand-edited `gcpercent=10`, reach BCHD unchanged.
 
 ## Volume and Data Layout
 
@@ -173,7 +173,7 @@ Three constraints are enforced here rather than left to fail at run time, becaus
 - **Pruning forces both indexes off.**
 - **On Mainnet, Fast Sync forces both indexes off, and is permanent.** It skips every block before the latest checkpoint, so those blocks are never downloaded and cannot be indexed afterwards. Once it has been used on a data directory, Transaction Index is locked out for the life of that directory — the action will refuse to enable it and say so. The only way back is Delete Mainnet Data and a full re-sync.
 
-Fast Sync has two more limits. **It works on mainnet only**: BCHD refuses to start with it on a network whose last checkpoint has no UTXO set, so on the other networks the package ignores the setting and hands BCHD a copy of `bchd.conf` without it. Saving settings there leaves the Mainnet Fast Sync preference intact. **It must stay on until the node is synced**: with the UTXO set only partly downloaded, BCHD exits with "a fast sync has not finished downloading the UTXO set" until the setting is on again. The package turns it off by itself when the sync is done.
+Fast Sync has two more limits. **It works on Mainnet only**: the package reads the last Fast Sync assignment in `bchd.conf`, including `FastSync` in `[Application Options]`, and passes `--fastsync` only on Mainnet. Saving settings on a test network preserves the preference and leaves its indexes independent of Fast Sync. **It must stay on until the node is synced**: with the UTXO set only partly downloaded, BCHD exits with "a fast sync has not finished downloading the UTXO set" until the setting is on again. The package turns it off by itself when the sync is done.
 
 ### RPC & Peers Settings — Configuration
 

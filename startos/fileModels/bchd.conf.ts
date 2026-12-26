@@ -18,7 +18,7 @@ const ini01 = z.union([
   z.boolean().transform((b) => (b ? 1 : 0)),
   z.string().transform((s) => {
     const t = s.trim().toLowerCase()
-    return t === '1' || t === 'true' ? 1 : 0
+    return t === '' || t === '1' || t === 't' || t === 'true' ? 1 : 0
   }),
 ])
 
@@ -47,13 +47,48 @@ export const shape = z.looseObject({
     .catch(defaultMinRelayFee),
 })
 
-export const bchdConf = FileHelper.ini(
-  {
-    base: sdk.volumes.main,
-    subpath: 'bchd.conf',
+const confPath = { base: sdk.volumes.main, subpath: 'bchd.conf' }
+const ini = FileHelper.ini(confPath, shape)
+const confText = FileHelper.string(confPath)
+const fastSyncKey = 'fastsync'
+const iniAssignment =
+  /^[^\S\r\n]*([a-z][a-z0-9]*(?:\[\])?)[^\S\r\n]*=([^\r\n]*)(?:\r\n?|\n|$)/gim
+
+// The last Fast Sync assignment wins across INI sections.
+export const bchdConf = FileHelper.raw(
+  confPath,
+  ini.writeData,
+  (raw) => {
+    let fastSyncValue: string | undefined
+    const remaining = raw.replace(
+      iniAssignment,
+      (line, key: string, value: string) => {
+        if (key.toLowerCase() !== fastSyncKey) return line
+        fastSyncValue = value
+        return ''
+      },
+    )
+    return ini.readData(
+      fastSyncValue === undefined
+        ? remaining
+        : `${fastSyncKey}=${fastSyncValue}\n${remaining}`,
+    )
   },
-  shape,
+  ini.validate,
 )
+
+// Fast Sync reaches BCHD only through the launch flag.
+export async function readBchdDaemonConf(indexBlocked: boolean) {
+  const ignored = new Set(['externalip[]', 'reindexchainstate', fastSyncKey])
+  if (indexBlocked) {
+    ignored.add('txindex')
+    ignored.add('addrindex')
+  }
+  const raw = (await confText.read().once()) ?? ''
+  return raw.replace(iniAssignment, (line, key: string) =>
+    ignored.has(key.toLowerCase()) ? '' : line,
+  )
+}
 
 // Config spec for user-facing action and autoconfig
 export const fullConfigSpec = sdk.InputSpec.of({

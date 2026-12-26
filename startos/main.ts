@@ -19,7 +19,11 @@ import {
   waitingForSyncTarget,
   withDataLock,
 } from './utils'
-import { bchdConf, defaultMinRelayFee } from './fileModels/bchd.conf'
+import {
+  bchdConf,
+  defaultMinRelayFee,
+  readBchdDaemonConf,
+} from './fileModels/bchd.conf'
 import { storeJson } from './fileModels/store.json'
 
 export { mainMounts }
@@ -341,26 +345,15 @@ export const main = sdk.setupMain(async ({ effects }) => {
     }
   }
 
-  const ignoredConfigKeys = [String.raw`externalip\[\]`, 'reindexchainstate']
-  if (!supportsFastSync(network)) ignoredConfigKeys.push('fastsync')
-  if (indexBlocked) ignoredConfigKeys.push('txindex', 'addrindex')
-  const configFilter = `/^[[:space:]]*(${ignoredConfigKeys.join('|')})[[:space:]]*=/Id`
-
   return sdk.Daemons.of(effects)
     .addOneshot('prepare-node', {
       subcontainer: null,
       exec: {
         fn: async () => {
-          // BCHD cannot negate INI booleans via CLI flags.
-          await bchdSub.execFail([
-            'sh',
-            '-c',
-            'if [ -e "$2" ]; then sed -E "$1" "$2" > "$3"; else : > "$3"; fi',
-            'sh',
-            configFilter,
-            `${rootDir}/bchd.conf`,
-            configFile,
-          ])
+          await bchdSub.execFail(
+            ['sh', '-c', 'umask 077; cat > "$1"', 'sh', configFile],
+            { input: await readBchdDaemonConf(indexBlocked) },
+          )
           try {
             const mkdirRes = await bchdSub.exec(['mkdir', '-p', rootDir])
             if (mkdirRes.exitCode !== 0) {
