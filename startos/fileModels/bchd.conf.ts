@@ -68,10 +68,14 @@ export const bchdConf = FileHelper.raw(
         return ''
       },
     )
-    return ini.readData(
-      fastSyncValue === undefined
-        ? remaining
-        : `${fastSyncKey}=${fastSyncValue}\n${remaining}`,
+    // ini creates null-prototype objects for sections like [Application Options],
+    // which SDK deepEqual compares by reference and loops on prepare-node chattr.
+    return structuredClone(
+      ini.readData(
+        fastSyncValue === undefined
+          ? remaining
+          : `${fastSyncKey}=${fastSyncValue}\n${remaining}`,
+      ),
     )
   },
   ini.validate,
