@@ -1,6 +1,7 @@
 import { sdk } from '../sdk'
 import { bchdConf, fullConfigSpec } from '../fileModels/bchd.conf'
 import { storeJson } from '../fileModels/store.json'
+import { fastSyncBlocksFullChain, supportsFastSync } from '../utils'
 
 export const nodeSettings = sdk.Action.withInput(
   'node-settings',
@@ -30,14 +31,19 @@ export const nodeSettings = sdk.Action.withInput(
   async ({ effects }) => {
     const conf = await bchdConf.read().once()
     const store = await storeJson.read().once()
-    const fastSyncUsed = store?.fastSyncUsed ?? false
-    const txindexOn = !fastSyncUsed && conf?.txindex === 1
+    const network = store?.network ?? 'mainnet'
+    const fastSyncSet = conf?.fastsync === 1
+    const indexBlocked = fastSyncBlocksFullChain(
+      network,
+      fastSyncSet,
+      store?.fastSyncUsed ?? false,
+    )
+    const txindex = !indexBlocked && conf?.txindex === 1
     return {
-      // Locked to false when fastSyncUsed: early blocks were never downloaded.
-      txindex: fastSyncUsed ? false : conf?.txindex === 1,
+      txindex,
       // addrindex only meaningful with txindex; show off when txindex is off.
-      addrindex: txindexOn ? conf?.addrindex === 1 : false,
-      fastsync: conf?.fastsync === 1,
+      addrindex: txindex && conf?.addrindex === 1,
+      fastsync: supportsFastSync(network) && fastSyncSet,
       prune: store?.pruneDepth ?? 0,
       grpcEnabled: (conf?.grpclisten ?? '') !== '',
       peerbloomfilters: conf?.nopeerbloomfilters !== 1,
@@ -51,16 +57,20 @@ export const nodeSettings = sdk.Action.withInput(
   async ({ effects, input }) => {
     const store = await storeJson.read().once()
     const conf = await bchdConf.read().once()
+    const network = store?.network ?? 'mainnet'
     const fastSyncUsed = store?.fastSyncUsed ?? false
+    const fastSyncSupported = supportsFastSync(network)
 
     // fastsync and txindex/addrindex are mutually exclusive — mirroring upstream
     // BCHD which hard-exits if both flags are set. fastSyncUsed means early blocks
     // were never downloaded; enabling txindex would crash BCHD at startup.
-    const fastsync = input.fastsync
+    const fastSyncBlocked = fastSyncBlocksFullChain(
+      network,
+      input.fastsync,
+      fastSyncUsed,
+    )
     const txindex =
-      fastSyncUsed || fastsync || (input.prune && input.prune > 0)
-        ? false
-        : input.txindex
+      !fastSyncBlocked && !(input.prune && input.prune > 0) && input.txindex
     // addrindex requires txindex; it's the slow index (issue #219) so it is only
     // enabled when explicitly chosen alongside txindex.
     const addrindex = txindex ? !!input.addrindex : false
@@ -84,7 +94,9 @@ export const nodeSettings = sdk.Action.withInput(
     await bchdConf.merge(effects, {
       txindex: txindex ? 1 : 0,
       addrindex: addrindex ? 1 : 0,
-      fastsync: fastsync ? 1 : 0,
+      ...(fastSyncSupported && {
+        fastsync: input.fastsync ? (1 as const) : (0 as const),
+      }),
       grpclisten: input.grpcEnabled ? ':8335' : '',
       nopeerbloomfilters: input.peerbloomfilters ? 0 : 1,
       nocfilters: input.cfindex ? 0 : 1,
@@ -101,7 +113,7 @@ export const nodeSettings = sdk.Action.withInput(
     })
     if (pruneDepth !== (store?.pruneDepth ?? 0)) await effects.restart()
 
-    if (fastSyncUsed && input.txindex) {
+    if (fastSyncSupported && fastSyncUsed && input.txindex) {
       return {
         version: '1' as const,
         title: 'Transaction Index Unavailable',

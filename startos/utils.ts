@@ -9,6 +9,18 @@ export const NETWORKS = [
 ] as const
 export type Network = (typeof NETWORKS)[number]
 
+export function supportsFastSync(network: Network) {
+  return network === 'mainnet'
+}
+
+export function fastSyncBlocksFullChain(
+  network: Network,
+  enabled: boolean,
+  used: boolean,
+) {
+  return supportsFastSync(network) && (enabled || used)
+}
+
 export type BlockchainInfo = {
   blocks: number
   syncheight?: number

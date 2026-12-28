@@ -1,0 +1,197 @@
+Retire when BCHD accepts a replay-safe chainstate reindex request ID.
+
+--- a/blockchain/chain.go
++++ b/blockchain/chain.go
+@@ -2250,7 +2250,7 @@
+ func (b *BlockChain) ReIndexChainState() error {
+ 	b.chainLock.Lock()
+ 	defer b.chainLock.Unlock()
+-	return b.reIndexChainState(false, nil)
++	return b.reIndexChainState(false, nil, "")
+ }
+ 
+ // reIndexDeleteBatch is the number of entries of the old utxo set a re-index
+@@ -2349,7 +2349,7 @@
+ // there.
+ //
+ // This function MUST be called with the chain state lock held (for writes).
+-func (b *BlockChain) reIndexChainState(resume bool, interrupt <-chan struct{}) error {
++func (b *BlockChain) reIndexChainState(resume bool, interrupt <-chan struct{}, request string) error {
+ 	startNode := b.bestChain.Genesis()
+ 	if resume {
+ 		var err error
+@@ -2366,6 +2366,12 @@
+ 			err := tx.Metadata().Put(chainStateReIndexKeyName, []byte{1})
+ 			if err != nil {
+ 				return err
++			}
++			// The request receipt and the resume marker must persist together.
++			if request != "" {
++				if err := tx.Metadata().Put(chainStateReIndexRequestKeyName, []byte(request)); err != nil {
++					return err
++				}
+ 			}
+ 			return dbPutUtxoStateConsistency(tx, ucsFlushOngoing,
+ 				&startNode.hash)
+@@ -2594,6 +2600,10 @@
+ 	// ReIndexChainState will delete the UTXO db bucket and rebuild the
+ 	// UTXO set from blocks on disk on startup.
+ 	ReIndexChainState bool
++
++	// ReIndexChainStateRequest identifies the current rebuild request. Repeating
++	// the last handled ID does not start another rebuild.
++	ReIndexChainStateRequest string
+ 
+ 	// FastSync will download, validate, and save the UTXO at the last
+ 	// checkpoint.
+@@ -2770,15 +2780,30 @@
+ 	// A re-index of the chain state that was interrupted is resumed below.
+ 	// A re-index needs all blocks, which pruning and fast sync remove.
+ 	var resumeReIndex, wasPruned bool
++	request := config.ReIndexChainStateRequest
+ 	if err := b.db.View(func(dbTx database.Tx) error {
+-		resumeReIndex = dbTx.Metadata().Get(chainStateReIndexKeyName) != nil
++		metadata := dbTx.Metadata()
++		resumeReIndex = metadata.Get(chainStateReIndexKeyName) != nil
++		if bytes.Equal(metadata.Get(chainStateReIndexRequestKeyName), []byte(request)) {
++			request = ""
++		}
+ 		wasPruned = bytes.Equal(dbFetchBlockchainType(dbTx),
+ 			prunedBlockchainEntryValue)
+ 		return nil
+ 	}); err != nil {
+ 		return nil, err
+ 	}
+-	if config.ReIndexChainState || resumeReIndex {
++	if request != "" && (wasPruned || config.Prune || config.FastSync) {
++		if err := b.db.Update(func(dbTx database.Tx) error {
++			return dbTx.Metadata().Put(chainStateReIndexRequestKeyName, []byte(request))
++		}); err != nil {
++			return nil, err
++		}
++		log.Warnf("Chainstate reindex request %s rejected: reindexing requires every block", request)
++		request = ""
++	}
++	startReIndex := config.ReIndexChainState || request != ""
++	if startReIndex || resumeReIndex {
+ 		if wasPruned {
+ 			return nil, fmt.Errorf("the UTXO set can't be re-indexed " +
+ 				"because the database was pruned or fast synced " +
+@@ -2792,7 +2817,7 @@
+ 
+ 	// Make sure the utxo state is caught up if it was left in an inconsistent
+ 	// state, unless it is rebuilt below anyway.
+-	if !config.ReIndexChainState && !resumeReIndex {
++	if !startReIndex && !resumeReIndex {
+ 		err := b.utxoCache.InitConsistentState(bestNode, b.index,
+ 			config.FastSync, config.Interrupt)
+ 		if err != nil {
+@@ -2860,10 +2885,9 @@
+ 		}
+ 	}
+ 
+-	if config.ReIndexChainState || resumeReIndex {
++	if startReIndex || resumeReIndex {
+ 		log.Info("Re-indexing UTXO set from disk. This will take a while...")
+-		err := b.reIndexChainState(!config.ReIndexChainState,
+-			config.Interrupt)
++		err := b.reIndexChainState(!startReIndex, config.Interrupt, request)
+ 		if err != nil {
+ 			// A rebuild that can't read the stored blocks leaves only
+ 			// a sync from scratch, which the advice to re-index the
+--- a/blockchain/chainio.go
++++ b/blockchain/chainio.go
+@@ -87,6 +87,8 @@
+ 	// chainStateReIndexKeyName is the name of the db key that marks a
+ 	// re-index of the chain state as started and not yet finished.
+ 	chainStateReIndexKeyName = []byte("chainstatereindex")
++
++	chainStateReIndexRequestKeyName = []byte("chainstatereindexrequest")
+ 
+ 	// chainStateFastSyncKeyName is the name of the db key that marks the
+ 	// utxo set as being replaced by the download of a fast sync that has
+--- a/blockchain/utxorecovery_test.go
++++ b/blockchain/utxorecovery_test.go
+@@ -553,6 +553,15 @@
+ // TestReIndexChainStateResume ensures an interrupted re-index flushes the
+ // utxo set and is resumed from there on the next start.
+ func TestReIndexChainStateResume(t *testing.T) {
++	t.Run("native resume marker", func(t *testing.T) {
++		testReIndexChainStateResume(t, "")
++	})
++	t.Run("replayed rebuild request", func(t *testing.T) {
++		testReIndexChainStateResume(t, "reindex-test")
++	})
++}
++
++func testReIndexChainStateResume(t *testing.T, request string) {
+ 	params := chaincfg.RegressionNetParams
+ 	dir := filepath.Join(t.TempDir(), "db")
+ 	r := newReorgTest(t, dir, &params)
+@@ -561,7 +570,8 @@
+ 	interrupt := make(chan struct{})
+ 	close(interrupt)
+ 	_, _, err := openTestChainConfig(t, dir, &params, func(config *Config) {
+-		config.ReIndexChainState = true
++		config.ReIndexChainState = request == ""
++		config.ReIndexChainStateRequest = request
+ 		config.Interrupt = interrupt
+ 	})
+ 	if err != errInterruptRequested {
+@@ -600,17 +610,23 @@
+ 	removeSpendJournals(t, db, r.branch)
+ 	db.Close()
+ 
+-	chain, db, err := openTestChain(t, dir, &params)
+-	if err != nil {
+-		t.Fatalf("failed to resume: %v", err)
+-	}
+-	defer db.Close()
+-	r.requireUtxoSet(t, chain)
+-	requireConsistentAtTip(t, chain)
+-	requireReIndexMarker(t, db, false)
+-	entry, err := chain.FetchUtxoEntry(sentinel)
+-	if err != nil || entry == nil {
+-		t.Fatalf("re-index started over: %v", err)
++	for _, phase := range []string{"resume interrupted rebuild", "do not repeat finished rebuild"} {
++		t.Run(phase, func(t *testing.T) {
++			chain, db, err := openTestChainConfig(t, dir, &params, func(config *Config) {
++				config.ReIndexChainStateRequest = request
++			})
++			if err != nil {
++				t.Fatalf("failed to restart: %v", err)
++			}
++			defer db.Close()
++			r.requireUtxoSet(t, chain)
++			requireConsistentAtTip(t, chain)
++			requireReIndexMarker(t, db, false)
++			entry, err := chain.FetchUtxoEntry(sentinel)
++			if err != nil || entry == nil {
++				t.Fatalf("re-index started over: %v", err)
++			}
++		})
+ 	}
+ }
+ 
+--- a/config.go
++++ b/config.go
+@@ -216,6 +216,8 @@
+ 	minRelayTxFee           bchutil.Amount
+ 	maxTxFee                bchutil.Amount
+ 	whitelists              []*net.IPNet
++
++	ReIndexChainStateRequest string `long:"reindexchainstaterequest" no-ini:"true" description:"Request a UTXO rebuild when this request ID changes."`
+ }
+ 
+ // serviceOptions defines the configuration options for the daemon as a service on
+--- a/server.go
++++ b/server.go
+@@ -4370,6 +4370,8 @@
+ 		FastSyncDataDir:    cfg.DataDir,
+ 		Proxy:              cfg.Proxy,
+ 
++		ReIndexChainStateRequest: cfg.ReIndexChainStateRequest,
++
+ 		NotifyMaxBlockSizeLookAhead: wire.SetMaxBlockSizeLookAhead,
+ 	})
+ 	if err != nil {

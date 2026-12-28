@@ -18,9 +18,13 @@ const ini01 = z.union([
   z.boolean().transform((b) => (b ? 1 : 0)),
   z.string().transform((s) => {
     const t = s.trim().toLowerCase()
-    return t === '1' || t === 'true' ? 1 : 0
+    return t === '' || t === '1' || t === 't' || t === 'true' ? 1 : 0
   }),
 ])
+
+const minRelayFee = 0.00000001
+const maxRelayFee = 21_000_000
+export const defaultMinRelayFee = 0.00001
 
 export const shape = z.looseObject({
   txindex: ini01.catch(1),
@@ -38,16 +42,57 @@ export const shape = z.looseObject({
   dbflushinterval: iniNumber.catch(1800),
   maxpeers: iniNumber.catch(125),
   excessiveblocksize: iniNumber.catch(32000000),
-  minrelaytxfee: iniNumber.catch(0.00001),
+  minrelaytxfee: iniNumber
+    .refine((fee) => fee >= minRelayFee && fee <= maxRelayFee)
+    .catch(defaultMinRelayFee),
 })
 
-export const bchdConf = FileHelper.ini(
-  {
-    base: sdk.volumes.main,
-    subpath: 'bchd.conf',
+const confPath = { base: sdk.volumes.main, subpath: 'bchd.conf' }
+const ini = FileHelper.ini(confPath, shape)
+const confText = FileHelper.string(confPath)
+const fastSyncKey = 'fastsync'
+const iniAssignment =
+  /^[^\S\r\n]*([a-z][a-z0-9]*(?:\[\])?)[^\S\r\n]*=([^\r\n]*)(?:\r\n?|\n|$)/gim
+
+// The last Fast Sync assignment wins across INI sections.
+export const bchdConf = FileHelper.raw(
+  confPath,
+  ini.writeData,
+  (raw) => {
+    let fastSyncValue: string | undefined
+    const remaining = raw.replace(
+      iniAssignment,
+      (line, key: string, value: string) => {
+        if (key.toLowerCase() !== fastSyncKey) return line
+        fastSyncValue = value
+        return ''
+      },
+    )
+    // ini creates null-prototype objects for sections like [Application Options],
+    // which SDK deepEqual compares by reference and loops on prepare-node chattr.
+    return structuredClone(
+      ini.readData(
+        fastSyncValue === undefined
+          ? remaining
+          : `${fastSyncKey}=${fastSyncValue}\n${remaining}`,
+      ),
+    )
   },
-  shape,
+  ini.validate,
 )
+
+// Fast Sync reaches BCHD only through the launch flag.
+export async function readBchdDaemonConf(indexBlocked: boolean) {
+  const ignored = new Set(['externalip[]', 'reindexchainstate', fastSyncKey])
+  if (indexBlocked) {
+    ignored.add('txindex')
+    ignored.add('addrindex')
+  }
+  const raw = (await confText.read().once()) ?? ''
+  return raw.replace(iniAssignment, (line, key: string) =>
+    ignored.has(key.toLowerCase()) ? '' : line,
+  )
+}
 
 // Config spec for user-facing action and autoconfig
 export const fullConfigSpec = sdk.InputSpec.of({
@@ -66,7 +111,7 @@ export const fullConfigSpec = sdk.InputSpec.of({
   fastsync: sdk.Value.toggle({
     name: 'Fast Sync',
     description:
-      'Skip downloading and processing all blocks before the latest hardcoded checkpoint. BCHD starts from the checkpoint UTXO state and only syncs forward from there, dramatically reducing initial sync time. If the node is already past the checkpoint, this flag is automatically ignored. Incompatible with Transaction Index and Address Index — enabling Fast Sync will automatically disable both.',
+      'Skip downloading and processing all blocks before the latest hardcoded checkpoint. BCHD starts from the checkpoint UTXO state and only syncs forward from there, dramatically reducing initial sync time. Works on Mainnet only; the other networks ignore it. If the node is already past the checkpoint, this flag is automatically ignored. Once started, leave it on until the node is synced: BCHD does not start without it before the UTXO set is complete. Incompatible with Transaction Index and Address Index — enabling Fast Sync will automatically disable both.',
     warning:
       'PERMANENT: Once Fast Sync is used, Transaction Index is locked out for the lifetime of this data directory. Pre-checkpoint blocks are never downloaded and cannot be indexed retroactively. If you later need txindex (required by Fulcrum), you must run Maintenance → Delete Mainnet Data and re-sync from genesis.',
     default: false,
@@ -173,22 +218,23 @@ export const fullConfigSpec = sdk.InputSpec.of({
   excessiveblocksize: sdk.Value.number({
     name: 'Excessive Block Size',
     description:
-      "Largest block, in bytes, that BCHD accepts. The minimum is BCHD's default, 32000000 (32 MB).",
+      "Block size, in bytes, that BCHD announces to its peers and sizes its message limits for. It does not change which blocks are valid, except on Regtest. The minimum is 32000000 (32 MB), BCHD's default on Mainnet.",
     required: false,
     default: null,
     min: 32000000,
-    max: null,
+    max: 4294967295,
     integer: true,
     units: 'bytes',
     placeholder: '32000000',
   }),
   minrelaytxfee: sdk.Value.number({
     name: 'Minimum Relay Fee',
-    description: 'Minimum fee rate (BCH/kB) for relaying transactions.',
+    description:
+      'Minimum fee rate (BCH/kB) for relaying transactions. Must be above 0; BCHD refuses to start with 0.',
     required: false,
     default: null,
-    min: 0,
-    max: null,
+    min: minRelayFee,
+    max: maxRelayFee,
     integer: false,
     units: 'BCH/kB',
     placeholder: '0.00001',
