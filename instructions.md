@@ -93,6 +93,10 @@ selected network.
 | chipnet  | 48334          | 48333 | 48335      |
 | regtest  | 18444          | 18445 | 18446      |
 
+## Inbound peers through Tor
+
+With Tor installed and running, open **Interfaces → Peer Interface → Add Onion Service** to let other nodes reach yours without opening a port on your router. A running BCHD restarts to announce the address. Peers connecting directly keep their existing per-IP limit.
+
 ## Outbound traffic
 
 If you publish the **Peer** interface through StartTunnel to keep your home IP private, send BCHD's outbound traffic through that tunnel too. Connections BCHD opens itself to clearnet peers otherwise leave through your home router, so those peers see your home IP. While BCHD connects through Tor only, this doesn't apply. If you use the tunnel for another reason, such as a port your router can't forward, there is nothing to change.

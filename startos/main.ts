@@ -47,7 +47,13 @@ export const main = sdk.setupMain(async ({ effects }) => {
     throw new Error(
       'Onion-Only Mode requires Tor Routing. Enable Tor Routing in RPC & Peers Settings before starting BCHD.',
     )
-  const externalip = (store?.externalip ?? []).filter(Boolean)
+  // Public-IP changes apply on the next start without causing a restart.
+  const isOnion = (ip: string) => ip.includes('.onion')
+  const onions =
+    (await storeJson
+      .read((s) => s.externalip.filter(isOnion))
+      .const(effects)) ?? []
+  const publicIps = (store?.externalip ?? []).filter((ip) => ip && !isOnion(ip))
 
   const reindexRequest = store?.reindexRequest
   const rejection = `Chainstate reindex request ${reindexRequest} rejected:`
@@ -109,7 +115,8 @@ export const main = sdk.setupMain(async ({ effects }) => {
     ],
     ([address]) => new URL(`socks5://${address}`).port,
   ).const()
-  const torSocks = `${await sdk.getOsIp(effects)}:${torPort}`
+  const bridgeIp = await sdk.getOsIp(effects)
+  const torSocks = `${bridgeIp}:${torPort}`
 
   // Track Tor install/run state dynamically for the health check (no restart).
   // Registered unconditionally so it arms and heals regardless of start order.
@@ -135,8 +142,13 @@ export const main = sdk.setupMain(async ({ effects }) => {
     bchdArgs.push(netFlag)
   }
 
-  for (const ip of externalip) {
+  for (const ip of [...onions, ...publicIps]) {
     bchdArgs.push(`--externalip=${ip}`)
+  }
+
+  // The Peer onion forwarder presents the bridge IP to BCHD.
+  if (onions.length > 0) {
+    bchdArgs.push(`--sharedpeerip=${bridgeIp}`)
   }
 
   const fastSyncSet = conf?.fastsync === 1
@@ -246,7 +258,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
       'startos.internal',
       await sdk.getContainerIp(effects).const(),
       '127.0.0.1',
-      await sdk.getOsIp(effects),
+      bridgeIp,
       ...rpcServed,
       ...grpcServed,
     ]),
@@ -579,7 +591,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
             }
           return {
             result: 'success' as const,
-            message: externalip.some((ip) => ip.includes('.onion'))
+            message: onions.length
               ? store?.torIsolation
                 ? 'Tor proxy active with stream isolation — inbound and outbound connections'
                 : 'Tor proxy active — inbound and outbound connections'
@@ -613,7 +625,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
             }
           return {
             result: 'success' as const,
-            message: externalip.some((ip) => ip && !ip.includes('.onion'))
+            message: publicIps.length
               ? 'Inbound and outbound connections'
               : 'Outbound only. Publish an IP address to enable inbound.',
           }
